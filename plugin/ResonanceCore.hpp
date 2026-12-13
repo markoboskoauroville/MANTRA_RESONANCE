@@ -64,26 +64,33 @@ private:
 class Smoother {
 public:
     void init(const std::vector<double>& widthHz, double sr, int nbins) {
-        nb = nbins; l0.resize(nb); h0.resize(nb); lf.resize(nb); hf.resize(nb); norm.resize(nb); C.resize(nb + 1);
+        nb = nbins; l0.resize(nb); h0.resize(nb); lf.resize(nb); hf.resize(nb); norm.resize(nb); C.resize(nb + 1); tmp.resize(nb);
         double df = sr / (2.0 * (nb - 1));
         for (int k = 0; k < nb; ++k) {
-            double h = std::max(widthHz[k] / df / 2.0, 0.0);
-            double lo = std::clamp((double)k - h, 0.0, (double)(nb - 1)), hi = std::clamp((double)k + h, 0.0, (double)(nb - 1));
-            l0[k] = (int)std::floor(lo); h0[k] = (int)std::floor(hi); lf[k] = lo - l0[k]; hf[k] = hi - h0[k];
-            norm[k] = 1.0 / (hi - lo + 1.0);
+            if (gen::KERN == 0) {      // the box of v2 to v6: [k - h, k + h + 1), half a bin above the bin's centre
+                double h = std::max(widthHz[k] / df / 2.0, 0.0);
+                double lo = std::clamp((double)k - h, 0.0, (double)(nb - 1)), hi = std::clamp((double)k + h, 0.0, (double)(nb - 1));
+                l0[k] = (int)std::floor(lo); h0[k] = (int)std::floor(hi) + 1; lf[k] = lo - l0[k]; hf[k] = hi - std::floor(hi);
+                norm[k] = 1.0 / (hi - lo + 1.0);
+                continue;
+            }
+            double h = std::max(widthHz[k] / df / 2.0, 0.5);      // centred on the bin: bin k covers [k, k + 1)
+            double lo = std::clamp((double)k + 0.5 - h, 0.0, (double)nb), hi = std::clamp((double)k + 0.5 + h, 0.0, (double)nb);
+            l0[k] = std::min((int)std::floor(lo), nb - 1); h0[k] = std::min((int)std::floor(hi), nb - 1); lf[k] = lo - l0[k]; hf[k] = hi - h0[k];
+            norm[k] = 1.0 / (hi - lo);
         }
     }
     double count(int k) const { return 1.0 / norm[k]; }
-    void run(const double* P, double* out) {
-        C[0] = 0; for (int k = 0; k < nb; ++k) C[k + 1] = C[k] + P[k];
-        for (int k = 0; k < nb; ++k) {
-            double up = C[h0[k] + 1] + hf[k] * P[std::min(h0[k] + 1, nb - 1)];
-            double dn = C[l0[k]] + lf[k] * P[l0[k]];
-            out[k] = (up - dn) * norm[k];
+    void run(const double* P, double* out, int passes = 1) {
+        const double* src = P;
+        for (int p = 0; p < passes; ++p) {
+            C[0] = 0; for (int k = 0; k < nb; ++k) C[k + 1] = C[k] + src[k];
+            for (int k = 0; k < nb; ++k) tmp[k] = ((C[h0[k]] + hf[k] * src[std::min(h0[k], nb - 1)]) - (C[l0[k]] + lf[k] * src[l0[k]])) * norm[k];
+            std::memcpy(out, tmp.data(), sizeof(double) * (size_t)nb); src = out;
         }
     }
 private:
-    int nb = 0; std::vector<int> l0, h0; std::vector<double> lf, hf, norm, C;
+    int nb = 0; std::vector<int> l0, h0; std::vector<double> lf, hf, norm, C, tmp;
 };
 
 inline double lerpTab(const double* x, const double* y, int n, double v) {
@@ -95,7 +102,7 @@ inline double lerpTab(const double* x, const double* y, int n, double v) {
 }
 
 struct Theta {
-    double c, R0, R1, gam, bn0, qn, bw0, qw, bp0, qp, w_hi, w_fc, w_sl, w_fd, w_dr, t_att, t_rel, t_pow, g_s0, g_sw, g_tilt;
+    double c, R0, R1, gam, bn0, qn, bw0, qw, bp0, qp, w_hi, w_fc, w_sl, w_fd, w_dr, t_att, t_rel, t_pow, t_powr, g_s0, g_sw, g_tilt;
 };
 
 inline Theta thetaFor(const Settings& s) {
@@ -103,7 +110,7 @@ inline Theta thetaFor(const Settings& s) {
     const double* base = gen::THETA_BASE;
     t.c = base[0]; t.R0 = base[1]; t.R1 = base[2]; t.gam = base[3]; t.bn0 = base[4]; t.qn = base[5]; t.bw0 = base[6]; t.qw = base[7];
     t.bp0 = base[8]; t.qp = base[9]; t.w_hi = base[10]; t.w_fc = base[11]; t.w_sl = base[12]; t.w_fd = base[13]; t.w_dr = base[14];
-    t.t_att = base[15]; t.t_rel = base[16]; t.t_pow = base[17];
+    t.t_att = base[15]; t.t_rel = base[16]; t.t_pow = base[17]; t.t_powr = gen::T_POWR;
     double d = std::clamp((double)s.detail, 0.0, 10.0);
     t.bn0 *= std::exp(lerpTab(gen::DETAIL_X, gen::DETAIL_LN_BN, gen::DETAIL_N, d));
     t.qn *= std::exp(lerpTab(gen::DETAIL_X, gen::DETAIL_LN_BN, gen::DETAIL_N, d));
@@ -125,8 +132,8 @@ inline Theta thetaFor(const Settings& s) {
     t.g_s0 = lerpTab(gen::DEPTH_X, gen::DEPTH_GS0, gen::DEPTH_N, dp) + lerpTab(gen::DETAIL_X, gen::DETAIL_GS0, gen::DETAIL_N, d);
     t.g_sw = lerpTab(gen::DEPTH_X, gen::DEPTH_GSW, gen::DEPTH_N, dp); t.g_tilt = lerpTab(gen::DEPTH_X, gen::DEPTH_GTILT, gen::DEPTH_N, dp);
     if (s.mode == 0) { t.bw0 *= std::exp(lerpTab(gen::DEPTH_X, gen::DEPTH_LN_BW0, gen::DEPTH_N, dp)); t.qw *= std::exp(lerpTab(gen::DEPTH_X, gen::DEPTH_LN_QW, gen::DEPTH_N, dp)); }   // the hard law's tonal measure keeps the reference band it was fitted with
-    t.t_att *= std::pow(10.0, gen::TIME_DEC * ((double)s.attack - 5.0));
-    t.t_rel *= std::pow(10.0, gen::REL_DEC * ((double)s.release - 3.0));
+    t.t_att *= std::exp(lerpTab(gen::ATT_X, gen::ATT_LN, gen::ATT_N, std::clamp((double)s.attack, 0.0, 10.0)));
+    t.t_rel *= std::exp(lerpTab(gen::REL_X, gen::REL_LN, gen::REL_N, std::clamp((double)s.release, 0.0, 10.0)));
     return t;
 }
 
@@ -167,11 +174,12 @@ public:
         N = 2048 * mult; nb = N / 2 + 1; look = 256 * mult;
         fft.init(N);
         win.resize(N); for (int i = 0; i < N; ++i) win[i] = 0.5f - 0.5f * std::cos(2.0f * 3.14159265358979f * (float)i / (float)N);
-        dryLen = N + look + 8;
+        dryLen = N + look + 8; lpExtra = 1152 * mult; LL = 512 * mult;
         for (int c = 0; c < kMaxCh; ++c) {
             inRing[c].assign(N, 0.f); outRing[c].assign(N, 0.f); dry[c].assign(dryLen, 0.f);
-            G[c].assign(nb, 0.0); Gs[c].assign(nb, 0.0);
+            G[c].assign(nb, 0.0); Gs[c].assign(nb, 0.0); Gd[c].assign(nb, 0.0); Hq[c].assign((size_t)(kHoldMax + 1) * nb, 0.0); Dq[c].assign((size_t)(kHoldMax + 1) * nb, 0.0);
             for (auto& q : Xq[c]) q.assign(N, {0.f, 0.f});
+            lpRing[c].assign(lpExtra, 0.f); hist[c].assign(2 * LL, 0.f); irOld[c].assign(LL, 0.f); irNew[c].assign(LL, 0.f);
         }
         P.assign(nb, 0.0); Pc[0].assign(nb, 0.0); Pc[1].assign(nb, 0.0); Pn.assign(nb, 0.0); Pg.assign(nb, 0.0); E.assign(nb, 0.0); Gt.assign(nb, 0.0);
         W.assign(nb, 1.0); Dm.assign(nb, 1.0); Dpre.assign(nb, 1.0); aAtt.assign(nb, 0.0); aRel.assign(nb, 0.0); wHard.assign(nb, 0.0); Sg.assign(nb, 0.0); gTilt.assign(nb, 0.0); gCnt.assign(nb, 1.0);
@@ -183,35 +191,60 @@ public:
     void reset() {
         for (int c = 0; c < kMaxCh; ++c) {
             std::fill(inRing[c].begin(), inRing[c].end(), 0.f); std::fill(outRing[c].begin(), outRing[c].end(), 0.f);
-            std::fill(dry[c].begin(), dry[c].end(), 0.f); std::fill(G[c].begin(), G[c].end(), 0.0);
+            std::fill(dry[c].begin(), dry[c].end(), 0.f); std::fill(G[c].begin(), G[c].end(), 0.0); std::fill(Gd[c].begin(), Gd[c].end(), 0.0); std::fill(Hq[c].begin(), Hq[c].end(), 0.0); std::fill(Dq[c].begin(), Dq[c].end(), 0.0); hHead[c] = 0;
             for (auto& q : Xq[c]) std::fill(q.begin(), q.end(), std::complex<float>(0.f, 0.f));
+            std::fill(lpRing[c].begin(), lpRing[c].end(), 0.f); std::fill(hist[c].begin(), hist[c].end(), 0.f);
+            std::fill(irOld[c].begin(), irOld[c].end(), 0.f); std::fill(irNew[c].begin(), irNew[c].end(), 0.f); irOld[c][0] = 1.f; irNew[c][0] = 1.f;
         }
-        pos = 0; dryPos = 0; cnt = 0; qHead = 0;
+        pos = 0; dryPos = 0; cnt = 0; qHead = 0; dHead = 0; lpPos = 0; hp = 0;
     }
-    int latency() const { return N + look; }
+    static int latencyFor(double sampleRate, bool linearPhase, bool lowLatency) {
+        int mult = sampleRate > 100000.0 ? 4 : (sampleRate > 50000.0 ? 2 : 1);
+        return lowLatency ? 0 : 2304 * mult + (linearPhase ? 1152 * mult : 0);
+    }
+    int latency() const { return latencyFor(sr, haveSettings && cur.linearPhase, haveSettings && cur.lowLatency); }
 
     void process(const float* const* in, float* const* out, int n, const Settings& s) {
         if (!haveSettings || !(s == cur)) configure(s);
         const float wet = std::pow(10.f, cur.wetTrimDb / 20.f), outG = std::pow(10.f, cur.outTrimDb / 20.f), mix = cur.mix;
         const bool ms = (cur.stereoMode == 1 && nch == 2);
+        const bool ll = cur.lowLatency; const int xl = (!ll && cur.linearPhase) ? lpExtra : 0;
         for (int i = 0; i < n; ++i) {
             float x[kMaxCh];
             for (int c = 0; c < nch; ++c) x[c] = in[c][i];
             if (ms) { float m = 0.5f * (x[0] + x[1]), sd = 0.5f * (x[0] - x[1]); x[0] = m; x[1] = sd; }
             float y[kMaxCh], d[kMaxCh];
-            for (int c = 0; c < nch; ++c) {
-                y[c] = outRing[c][pos]; outRing[c][pos] = 0.f;      // the output first: the delay is exactly N + look
-                d[c] = dry[c][dryPos]; dry[c][dryPos] = x[c];        // the same delay for the dry signal (ring of length latency)
-                inRing[c][pos] = x[c];
+            if (ll) {
+                hp = (hp + LL - 1) % LL;
+                for (int c = 0; c < nch; ++c) { inRing[c][pos] = x[c]; hist[c][hp] = hist[c][hp + LL] = x[c]; d[c] = x[c]; }
+                pos = (pos + 1) % N;
+                if (++cnt >= hop) { cnt = 0; frameLL(); }
+                const float a = (float)(cnt + 1) / (float)hop;
+                for (int c = 0; c < nch; ++c) {
+                    const float* h = hist[c].data() + hp; const float* o0 = irOld[c].data(); const float* o1 = irNew[c].data();
+                    float s0[4] = {0.f, 0.f, 0.f, 0.f}, s1[4] = {0.f, 0.f, 0.f, 0.f};
+                    for (int k = 0; k < LL; k += 4)
+                        for (int j = 0; j < 4; ++j) { s0[j] += o0[k + j] * h[k + j]; s1[j] += o1[k + j] * h[k + j]; }
+                    const float yo = s0[0] + s0[1] + s0[2] + s0[3], yn = s1[0] + s1[1] + s1[2] + s1[3];
+                    y[c] = yo + a * (yn - yo);
+                }
+            } else {
+                for (int c = 0; c < nch; ++c) {
+                    y[c] = outRing[c][pos]; outRing[c][pos] = 0.f;      // the output first: the delay is exactly N + look
+                    d[c] = dry[c][dryPos]; dry[c][dryPos] = x[c];        // the same delay for the dry signal (ring of length latency)
+                    inRing[c][pos] = x[c];
+                }
+                pos = (pos + 1) % N; dryPos = (dryPos + 1) % (N + look);
+                if (++cnt >= hop) { cnt = 0; frame(); }
             }
-            pos = (pos + 1) % N; dryPos = (dryPos + 1) % (N + look);
-            if (++cnt >= hop) { cnt = 0; frame(); }
             for (int c = 0; c < nch; ++c) {
                 float o = (mix * wet * y[c] + (1.f - mix) * d[c]) * outG;
                 if (cur.delta) o = d[c] - o;
                 if (cur.bypass) o = d[c];
+                if (xl > 0) { float t = lpRing[c][lpPos]; lpRing[c][lpPos] = o; o = t; }   // linear phase: the further delay the mode reports
                 y[c] = o;
             }
+            if (xl > 0) lpPos = (lpPos + 1) % xl;
             if (ms) { float l = y[0] + y[1], r = y[0] - y[1]; y[0] = l; y[1] = r; }
             for (int c = 0; c < nch; ++c) out[c][i] = y[c];
         }
@@ -223,10 +256,14 @@ public:
 private:
     void configure(const Settings& s) {
         bool hopChange = !haveSettings || s.quality != cur.quality;
+        bool modeChange = haveSettings && (s.lowLatency != cur.lowLatency || s.linearPhase != cur.linearPhase);
         std::memcpy((void*)&cur, (const void*)&s, sizeof(Settings)); haveSettings = true;   // bytes, so the comparison in process() stays exact
         int div = cur.quality == 2 ? 32 : (cur.quality == 1 ? 16 : 8);
         hop = N / div; la = look / hop; if (la > kMaxLook) la = kMaxLook;
+        holdN = std::min(gen::HOLD * div / 8, kHoldMax); delayN = std::min(gen::GAIN_DELAY * div / 8, kHoldMax);   // counted in frames of the normal quality
         if (hopChange) { cnt = 0; qHead = 0; }
+        if (modeChange) reset();
+        if (cur.lowLatency) delayN = std::min(delayN + gen::LL_DELAY * div / 8, kHoldMax);
         th = thetaFor(cur);
         std::vector<double> wn(nb), ww(nb), wp(nb), wg(nb), wh(nb);
         for (int k = 0; k < nb; ++k) {
@@ -243,9 +280,10 @@ private:
             double dr = 1.0 / (1.0 + (std::max(f, 1.0) / th.w_fd) * (std::max(f, 1.0) / th.w_fd));
             W[k] = (1.0 + (th.w_hi - 1.0) * s1) * (th.w_dr + (1.0 - th.w_dr) * dr);
             double m, p; depthCurve(cur, f, m, p); Dm[k] = m; Dpre[k] = std::pow(10.0, p / 10.0);
-            double ta = th.t_att * std::pow(fs, -th.t_pow) * aT, tr = th.t_rel * std::pow(fs, -th.t_pow) * rT;
+            double ta = th.t_att * std::pow(fs, -th.t_pow) * aT, tr = th.t_rel * std::pow(fs, -th.t_powr) * rT;
             aAtt[k] = std::exp(-(double)hop / sr / std::max(ta, 1e-5)); aRel[k] = std::exp(-(double)hop / sr / std::max(tr, 1e-5));
             wHard[k] = gen::HARD_TILT_DB_OCT * std::log2(std::max(f, 20.0) / 1000.0);
+            if (gen::HARD_LO_F > 0.0) wHard[k] += gen::HARD_LO_DB / (1.0 + (std::max(f, 1.0) / gen::HARD_LO_F) * (std::max(f, 1.0) / gen::HARD_LO_F));
             wg[k] = std::sqrt(100.0 * 100.0 + gen::GATE_Q * f * gen::GATE_Q * f);
             wh[k] = std::sqrt(gen::HARD_B0 * gen::HARD_B0 + gen::HARD_Q * f * gen::HARD_Q * f);
             gTilt[k] = th.g_tilt * std::log2(std::max(f, 30.0) / 1000.0);
@@ -257,9 +295,9 @@ private:
 
     static double ramp(double u) { u = std::clamp(u, 0.0, 1.0); return u * u * (3.0 - 2.0 * u); }
 
-    void detect(const double* Pin, double* g) {
+    void detect(const double* Pin, double* g, std::vector<double>& hq, int& hHead) {
         for (int k = 0; k < nb; ++k) Pn[k] = Pin[k] * Dpre[k];
-        sn.run(Pn.data(), E.data());                 // E used as scratch for the narrow mean
+        sn.run(Pn.data(), E.data(), gen::PASS_N);    // E used as scratch for the narrow mean
         std::swap(Pn, E);                            // Pn = narrow mean, E = weighted input
         if (cur.mode == 0) {
             double tot = 0.0; for (int k = 0; k < nb; ++k) tot += E[k];
@@ -290,19 +328,29 @@ private:
                 Gt[k] = -ratio * dsc * Dm[k] * ton * r;
             }
         }
+        if (holdN > 0) {
+            std::memcpy(hq.data() + (size_t)hHead * nb, Gt.data(), sizeof(double) * (size_t)nb);
+            for (int i = 1; i <= holdN; ++i) {
+                const double* o = hq.data() + (size_t)((hHead + kHoldMax + 1 - i) % (kHoldMax + 1)) * nb;
+                for (int k = 0; k < nb; ++k) if (o[k] < Gt[k]) Gt[k] = o[k];
+            }
+            hHead = (hHead + 1) % (kHoldMax + 1);
+        }
         for (int k = 0; k < nb; ++k) {
             double a = Gt[k] < g[k] ? aAtt[k] : aRel[k];
             g[k] = a * g[k] + (1.0 - a) * Gt[k];
         }
     }
 
-    void frame() {
+    void analyse(int slot) {
         for (int c = 0; c < nch; ++c) {
-            auto& X = Xq[c][qHead];
+            auto& X = Xq[c][slot];
             for (int i = 0; i < N; ++i) X[i] = {inRing[c][(pos + i) % N] * win[i], 0.f};
             fft.run(X.data(), false);
             for (int k = 0; k < nb; ++k) Pc[c][k] = (double)std::norm(X[k]);
         }
+    }
+    int detectAll() {
         const double l = nch == 2 ? std::clamp((double)cur.link, 0.0, 1.0) : 1.0;
         int nDet = (nch == 2 && l < 0.999) ? 2 : 1;
         for (int c = 0; c < nDet; ++c) {
@@ -310,30 +358,40 @@ private:
                 double mean = nch == 2 ? 0.5 * (Pc[0][k] + Pc[1][k]) : Pc[0][k];
                 P[k] = nDet == 1 ? mean : (1.0 - l) * Pc[c][k] + l * mean;
             }
-            detect(P.data(), G[c].data());
+            detect(P.data(), G[c].data(), Hq[c], hHead[c]);
+            std::memcpy(Dq[c].data() + (size_t)dHead * nb, G[c].data(), sizeof(double) * (size_t)nb);
+            std::memcpy(Gd[c].data(), Dq[c].data() + (size_t)((dHead + kHoldMax + 1 - delayN) % (kHoldMax + 1)) * nb, sizeof(double) * (size_t)nb);
         }
-        if (nDet == 1 && nch == 2) G[1] = G[0];
+        dHead = (dHead + 1) % (kHoldMax + 1);
+        if (nDet == 1 && nch == 2) Gd[1] = Gd[0];
+        return nDet;
+    }
+    void shape(int c, bool linear) {
+        sp.run(Gd[c].data(), Gs[c].data(), gen::PASS_P);
+        double fsc = 1.0;
+        if (nch == 2) fsc = c == 0 ? std::min(1.0, 1.0 - (double)cur.focus) : std::min(1.0, 1.0 + (double)cur.focus);
+        const double mc = cur.maxCut;
+        for (int k = 0; k < nb; ++k) {
+            double g = std::max(-Gs[c][k] * fsc, 0.0);     // reduction, positive dB
+            if (mc >= 0.0) g = mc <= 1e-6 ? 0.0 : g / std::pow(1.0 + std::pow(g / mc, 2.5), 0.4);   // soft limit towards max cut
+            Gs[c][k] = -g;
+        }
+        makeFilter(Gs[c].data(), linear);
+        for (int i = 0; i < kDisp; ++i) {
+            double bk = dispF[i] * (double)N / sr; int k0 = std::min((int)bk, nb - 2); double t = std::min(bk - k0, 1.0);
+            dispGR[c][i] = (float)(Gs[c][k0] + t * (Gs[c][k0 + 1] - Gs[c][k0])) * cur.mix;
+            if (c == 0) dispIn[i] = (float)(10.0 * std::log10((Pc[0][k0] + 1e-20) * 8.0 / ((double)N * (double)N)));
+        }
+    }
+
+    void frame() {
+        analyse(qHead);
+        int nDet = detectAll();
         int qOld = (qHead + kMaxLook + 1 - la) % (kMaxLook + 1);
         const float norm = 1.0f / ((float)N * (0.375f * (float)N / (float)hop));
         for (int c = 0; c < nch; ++c) {
             if (c == 1 && nDet == 1 && cur.focus == 0.f) { std::memcpy(dispGR[1], dispGR[0], sizeof(dispGR[0])); /* same filter as channel 0: H is still valid */ }
-            else {
-                sp.run(G[c].data(), Gs[c].data());
-                double fsc = 1.0;
-                if (nch == 2) fsc = c == 0 ? std::min(1.0, 1.0 - (double)cur.focus) : std::min(1.0, 1.0 + (double)cur.focus);
-                const double mc = cur.maxCut;
-                for (int k = 0; k < nb; ++k) {
-                    double g = std::max(-Gs[c][k] * fsc, 0.0);     // reduction, positive dB
-                    if (mc >= 0.0) g = mc <= 1e-6 ? 0.0 : g / std::pow(1.0 + std::pow(g / mc, 2.5), 0.4);   // soft limit towards max cut
-                    Gs[c][k] = -g;
-                }
-                makeFilter(Gs[c].data());
-                for (int i = 0; i < kDisp; ++i) {
-                    double bk = dispF[i] * (double)N / sr; int k0 = std::min((int)bk, nb - 2); double t = std::min(bk - k0, 1.0);
-                    dispGR[c][i] = (float)(Gs[c][k0] + t * (Gs[c][k0 + 1] - Gs[c][k0])) * cur.mix;
-                    if (c == 0) dispIn[i] = (float)(10.0 * std::log10((Pc[0][k0] + 1e-20) * 8.0 / ((double)N * (double)N)));
-                }
-            }
+            else shape(c, cur.linearPhase);
             auto& X = Xq[c][qOld];
             for (int k = 0; k < nb; ++k) buf[k] = X[k] * H[k];
             for (int k = 1; k < nb - 1; ++k) buf[N - k] = std::conj(buf[k]);
@@ -343,9 +401,28 @@ private:
         qHead = (qHead + 1) % (kMaxLook + 1);
     }
 
-    void makeFilter(const double* g) {
+    void frameLL() {
+        analyse(0);
+        int nDet = detectAll();
+        const float inv = 1.0f / (float)N;
+        for (int c = 0; c < nch; ++c) {
+            std::swap(irOld[c], irNew[c]);
+            if (c == 1 && nDet == 1 && cur.focus == 0.f) { std::memcpy(dispGR[1], dispGR[0], sizeof(dispGR[0])); irNew[1] = irNew[0]; continue; }
+            shape(c, false);
+            for (int k = 0; k < nb; ++k) buf[k] = H[k];
+            for (int k = 1; k < nb - 1; ++k) buf[N - k] = std::conj(buf[k]);
+            fft.run(buf.data(), true);
+            const int fade = LL / 4;
+            for (int i = 0; i < LL; ++i) {
+                float w = i < LL - fade ? 1.f : 0.5f + 0.5f * std::cos(3.14159265358979f * (float)(i - (LL - fade)) / (float)fade);
+                irNew[c][i] = buf[i].real() * inv * w;
+            }
+        }
+    }
+
+    void makeFilter(const double* g, bool linear) {
         const float ln = 0.1151292546497f; // ln(10) / 20
-        if (cur.linearPhase) { for (int k = 0; k < nb; ++k) H[k] = {std::exp((float)g[k] * ln), 0.f}; return; }
+        if (linear) { for (int k = 0; k < nb; ++k) H[k] = {std::exp((float)g[k] * ln), 0.f}; return; }
         for (int k = 0; k < nb; ++k) cep[k] = {(float)g[k] * ln, 0.f};
         for (int k = 1; k < nb - 1; ++k) cep[N - k] = cep[k];
         fft.run(cep.data(), true);
@@ -358,7 +435,10 @@ private:
         for (int k = 0; k < nb; ++k) H[k] = std::polar(std::exp(cep[k].real()), cep[k].imag());
     }
 
-    static constexpr int kMaxLook = 4;
+    static constexpr int kMaxLook = 4, kHoldMax = 128;
+    int holdN = 0, delayN = 0, lpExtra = 1152, lpPos = 0, LL = 512, hp = 0;
+    std::vector<float> lpRing[kMaxCh], hist[kMaxCh], irOld[kMaxCh], irNew[kMaxCh];
+    std::vector<double> Hq[kMaxCh], Dq[kMaxCh], Gd[kMaxCh]; int hHead[kMaxCh] = {0, 0}, dHead = 0;
     double sr = 48000.0; int nch = 2, N = 2048, nb = 1025, hop = 256, look = 256, la = 1, dryLen = 0;
     int pos = 0, dryPos = 0, cnt = 0, qHead = 0;
     bool haveSettings = false; Settings cur; Theta th{};

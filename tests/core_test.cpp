@@ -39,6 +39,18 @@ int main() {
     norm[mr::pMode] = 1.f; norm[mr::pLinearPhase] = 1.f; norm[mr::pQuality] = 0.5f; run(x, y);
     for (int i = 0; i < n; ++i) if (!std::isfinite(y[i])) { std::printf("FAIL not finite\n"); ++fails; break; }
     std::printf("hard / linear / high: gain %.2f dB\n", rmsDb(y, d, 48000, n - 100));
+    norm[mr::pMode] = 0.f; norm[mr::pQuality] = 0.f; norm[mr::pLinearPhase] = 1.f; run(x, y);
+    std::printf("linear phase latency %d\n", e.latency()); if (e.latency() != 3456) { std::printf("FAIL linear-phase latency\n"); ++fails; }
+    { std::vector<float> dl(n); for (int i = 0; i < n; ++i) dl[i] = i >= 3456 ? x[i - 3456] : 0.f; double gl = rmsDb(y, dl, 48000, n - 100); std::printf("linear phase: gain %.2f dB\n", gl); if (!(gl < -0.5 && gl > -40.0)) { std::printf("FAIL linear-phase reduction\n"); ++fails; } }
+    norm[mr::pLinearPhase] = 0.f; norm[mr::pLowLatency] = 1.f; run(x, y);
+    std::printf("low latency: latency %d\n", e.latency()); if (e.latency() != 0) { std::printf("FAIL low-latency latency\n"); ++fails; }
+    { double gl = rmsDb(y, x, 48000, n - 100); std::printf("low latency, 4 kHz sine: gain %.2f dB\n", gl); if (!(gl < -0.5 && gl > -40.0)) { std::printf("FAIL low-latency reduction\n"); ++fails; }
+      for (int i = 0; i < n; ++i) if (!std::isfinite(y[i])) { std::printf("FAIL low latency not finite\n"); ++fails; break; } }
+    norm[mr::pDepth] = 0.f; run(x, y); norm[mr::pDepth] = 0.5f;
+    err = 0; ref = 0; for (int i = 4096; i < n; ++i) { double q = y[i] - x[i]; err += q * q; ref += (double)x[i] * x[i]; }
+    std::printf("low latency, depth 0: error against the input %.1f dB\n", 10 * std::log10(err / ref + 1e-30));
+    if (10 * std::log10(err / ref + 1e-30) > -80.0) { std::printf("FAIL low-latency identity\n"); ++fails; }
+    norm[mr::pLowLatency] = 0.f;
     std::printf("texts: %s | %s | %s | %s | %s\n", mr::textOf(mr::pBand0 + mr::bFreq, mr::defaultNorm(mr::pBand0 + mr::bFreq)).c_str(), mr::textOf(mr::pMaxCut, 1.0).c_str(),
                 mr::textOf(mr::pStereoFocus, 0.5).c_str(), mr::textOf(mr::pDetailTiltLow, 0.5).c_str(), mr::textOf(mr::pBand0 + 8 + mr::bShape, mr::defaultNorm(mr::pBand0 + 8 + mr::bShape)).c_str());
     std::printf(fails ? "CORE TEST FAILED (%d)\n" : "core test passed\n", fails);

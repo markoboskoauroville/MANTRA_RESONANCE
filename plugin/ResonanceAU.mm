@@ -33,8 +33,18 @@ public:
         engine.reset();
         return ausdk::AUEffectBase::Reset(inScope, inElement);
     }
-    Float64 GetLatency() AUSDK_RTSAFE override { return (Float64)engine.latency() / GetSampleRate(); }
-    Float64 GetTailTime() AUSDK_RTSAFE override { return (Float64)engine.latency() / GetSampleRate(); }
+    int LatencySamples() {
+        return mr::Engine::latencyFor(GetSampleRate(), Globals()->GetParameter(mr::pLinearPhase) >= 0.5f, Globals()->GetParameter(mr::pLowLatency) >= 0.5f);
+    }
+    Float64 GetLatency() AUSDK_RTSAFE override { return (Float64)LatencySamples() / GetSampleRate(); }
+    Float64 GetTailTime() AUSDK_RTSAFE override { return (Float64)(LatencySamples() + 2304) / GetSampleRate(); }
+    OSStatus SetParameter(AudioUnitParameterID inID, AudioUnitScope inScope, AudioUnitElement inElement, AudioUnitParameterValue inValue, UInt32 inBufferOffsetInFrames) AUSDK_RTSAFE override {
+        const int before = LatencySamples();
+        OSStatus r = ausdk::AUEffectBase::SetParameter(inID, inScope, inElement, inValue, inBufferOffsetInFrames);
+        if (r == noErr && inScope == kAudioUnitScope_Global && (inID == (AudioUnitParameterID)mr::pLinearPhase || inID == (AudioUnitParameterID)mr::pLowLatency) && LatencySamples() != before)
+            PropertyChanged(kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0);
+        return r;
+    }
     bool SupportsTail() AUSDK_RTSAFE override { return true; }
     UInt32 SupportedNumChannels(const AUChannelInfo** outInfo) override {
         static const AUChannelInfo info[2] = {{1, 1}, {2, 2}};
@@ -142,6 +152,9 @@ NSColor* rgb(int r, int g, int b, CGFloat a = 1.0) { return [NSColor colorWithSR
     BOOL mSideOpen;
     NSPoint mLast;
     float mHold[mr::kDisp];
+    int mPreset;      // the preset last chosen (its name is shown), 0 = Default
+    int mAB;          // the active slot: 0 = a, 1 = b
+    std::vector<float> mSlot[2];   // the knob positions kept for each slot (empty until first left)
 }
 - (instancetype)initWithAU:(AudioUnit)au;
 @end
@@ -151,7 +164,7 @@ NSColor* rgb(int r, int g, int b, CGFloat a = 1.0) { return [NSColor colorWithSR
 - (instancetype)initWithAU:(AudioUnit)au {
     self = [super initWithFrame:NSMakeRect(0, 0, kW, kH)];
     if (self) {
-        mAU = au; mEngine = nullptr; mDrag = -1; mNode = -1; mSel = -1; mSideOpen = YES;
+        mAU = au; mEngine = nullptr; mDrag = -1; mNode = -1; mSel = -1; mSideOpen = YES; mPreset = 0; mAB = 0;
         for (int i = 0; i < mr::kDisp; ++i) mHold[i] = 0.f;
         void* p = nullptr; UInt32 sz = sizeof(p);
         if (AudioUnitGetProperty(mAU, kMRProp_Engine, kAudioUnitScope_Global, 0, &p, &sz) == noErr) mEngine = static_cast<mr::Engine*>(p);
@@ -234,7 +247,7 @@ NSColor* rgb(int r, int g, int b, CGFloat a = 1.0) { return [NSColor colorWithSR
 
 - (CGFloat)xForFreq:(double)f in:(NSRect)g { return g.origin.x + g.size.width * std::log(f / 20.0) / std::log(1000.0); }
 - (double)freqForX:(CGFloat)x in:(NSRect)g { return 20.0 * std::pow(1000.0, std::fmin(std::fmax((x - g.origin.x) / g.size.width, 0.0), 1.0)); }
-- (CGFloat)zeroY:(NSRect)g { return g.origin.y + g.size.height * 0.40; }
+- (CGFloat)zeroY:(NSRect)g { return g.origin.y + g.size.height * 0.472; }   // the reduction scale read off the original's own axis (13.12.2026): zero line at 47 % of the height, 10 dB below it
 
 - (void)drawRect:(NSRect)dirty {
     NSColor* bg = rgb(24, 30, 44), *panel = rgb(34, 42, 60), *ink = rgb(226, 232, 244), *dim = rgb(132, 146, 172), *accent = rgb(255, 176, 64), *fill = rgb(86, 120, 190, 0.55);
@@ -244,20 +257,26 @@ NSColor* rgb(int r, int g, int b, CGFloat a = 1.0) { return [NSColor colorWithSR
     [self text:@"resonance" at:NSMakePoint(0, 22) size:22 color:ink centeredIn:kLeft];
     [self text:@"Mantra" at:NSMakePoint(0, 52) size:10 color:dim centeredIn:kLeft];
     [self text:[NSString stringWithFormat:@"v%d", MR_VERSION] at:NSMakePoint(kW - 32, 11) size:10 color:dim centeredIn:0];   // the one version display: top right, next to linear phase, from the build's whole number
-    [self text:@"Default" at:NSMakePoint(kLeft + 70, 9) size:12 color:ink centeredIn:0];
+    [self text:[[NSString stringWithUTF8String:mr::kPresets[mPreset].name] stringByAppendingString:@"  ▾"] at:NSMakePoint(kLeft + 70, 9) size:12 color:ink centeredIn:0];
+    for (int i = 0; i < 2; ++i) {
+        NSRect r = NSMakeRect(kLeft + 250 + 26 * i, 7, 22, 20); [(i == mAB ? accent : rgb(52, 62, 86)) setFill]; [[NSBezierPath bezierPathWithRoundedRect:r xRadius:10 yRadius:10] fill];
+        [self text:(i == 0 ? @"a" : @"b") at:NSMakePoint(r.origin.x, r.origin.y + 3) size:11 color:(i == mAB ? rgb(20, 20, 20) : ink) centeredIn:r.size.width];
+    }
+    { NSRect r = NSMakeRect(kLeft + 306, 7, 46, 20); [rgb(52, 62, 86) setFill]; [[NSBezierPath bezierPathWithRoundedRect:r xRadius:10 yRadius:10] fill];
+      [self text:(mAB == 0 ? @"a > b" : @"b > a") at:NSMakePoint(r.origin.x, r.origin.y + 3) size:11 color:ink centeredIn:r.size.width]; }
     if (mSideOpen) {
         [rgb(29, 36, 52) setFill]; NSRectFill(NSMakeRect(kLeft + 18, kTop, kSide, kH - kTop - kFoot));
     }
     [self text:(mSideOpen ? @"‹" : @"›") at:NSMakePoint(kLeft + 4, kTop + 6) size:14 color:dim centeredIn:0];
 
-    NSRect g = [self graphRect]; CGFloat y0 = [self zeroY:g]; const double range = 12.0; CGFloat pxPerDb = (NSMaxY(g) - y0) / range;
+    NSRect g = [self graphRect]; CGFloat y0 = [self zeroY:g]; const double range = 10.0; CGFloat pxPerDb = (NSMaxY(g) - y0) / range;
     [rgb(18, 23, 34) setFill]; NSRectFill(g);
     static const double gf[8] = {100, 250, 500, 1000, 2000, 4000, 8000, 16000}; static NSString* const gl[8] = {@"100", @"250", @"500", @"1k", @"2k", @"4k", @"8k", @"16k"};
     for (int i = 0; i < 8; ++i) {
         CGFloat x = [self xForFreq:gf[i] in:g]; [rgb(48, 58, 80) setFill]; NSRectFill(NSMakeRect(x, g.origin.y, 1, g.size.height));
         [self text:gl[i] at:NSMakePoint(x - 20, g.origin.y - 15) size:10 color:dim centeredIn:40];
     }
-    for (int d = 3; d <= 12; d += 3) {
+    for (int d = 3; d <= 9; d += 3) {
         CGFloat y = y0 + d * pxPerDb; [rgb(40, 49, 68) setFill]; NSRectFill(NSMakeRect(g.origin.x, y, g.size.width, 1));
         [self text:[NSString stringWithFormat:@"-%d", d] at:NSMakePoint(NSMaxX(g) + 4, y - 7) size:10 color:dim centeredIn:0];
     }
@@ -369,6 +388,9 @@ NSColor* rgb(int r, int g, int b, CGFloat a = 1.0) { return [NSColor colorWithSR
 - (void)mouseDown:(NSEvent*)e {
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil]; mLast = p; mDrag = -1; mNode = -1;
     if (NSPointInRect(p, NSMakeRect(kLeft, kTop, 18, 26))) { mSideOpen = !mSideOpen; [self layoutControls]; [self setNeedsDisplay:YES]; return; }
+    if (NSPointInRect(p, NSMakeRect(kLeft + 62, 4, 180, 26))) { [self popPresets:e]; return; }
+    for (int i = 0; i < 2; ++i) if (NSPointInRect(p, NSMakeRect(kLeft + 250 + 26 * i, 5, 24, 24))) { [self switchSlot:i]; return; }
+    if (NSPointInRect(p, NSMakeRect(kLeft + 306, 5, 46, 24))) { mSlot[1 - mAB] = [self snapshot]; [self setNeedsDisplay:YES]; return; }
     int i = [self ctlAt:p];
     if (i >= 0) {
         Ctl c = mCtls[i]; double x = [self get:c.param];
@@ -429,6 +451,28 @@ NSColor* rgb(int r, int g, int b, CGFloat a = 1.0) { return [NSColor colorWithSR
 - (void)rightMouseDown:(NSEvent*)e {
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil]; int b = [self nodeAt:p];
     if (b >= 0) { mSel = b; [self layoutControls]; [self popChoice:mr::pBand0 + b * mr::kBandFields + mr::bShape event:e]; }
+}
+
+- (std::vector<float>)snapshot { std::vector<float> v(mr::kNumParams); for (int i = 0; i < mr::kNumParams; ++i) v[i] = (float)[self get:i]; return v; }
+- (void)restore:(const std::vector<float>&)v { if ((int)v.size() != mr::kNumParams) return; for (int i = 0; i < mr::kNumParams; ++i) [self set:i to:v[i]]; mSel = -1; [self layoutControls]; }
+- (void)switchSlot:(int)to {
+    if (to == mAB) return;
+    mSlot[mAB] = [self snapshot]; mAB = to;
+    if (!mSlot[to].empty()) [self restore:mSlot[to]];
+    [self setNeedsDisplay:YES];
+}
+- (void)popPresets:(NSEvent*)e {
+    NSMenu* m = [[NSMenu alloc] initWithTitle:@""];
+    for (int i = 0; i < mr::kNumPresets; ++i) {
+        NSMenuItem* it = [[NSMenuItem alloc] initWithTitle:[NSString stringWithUTF8String:mr::kPresets[i].name] action:@selector(presetPicked:) keyEquivalent:@""];
+        it.target = self; it.tag = i; it.state = (i == mPreset) ? NSControlStateValueOn : NSControlStateValueOff; [m addItem:it];
+    }
+    [NSMenu popUpContextMenu:m withEvent:e forView:self];
+}
+- (void)presetPicked:(NSMenuItem*)it {
+    int pr = (int)it.tag; if (pr < 0 || pr >= mr::kNumPresets) return;
+    for (int i = 0; i < mr::kNumParams; ++i) [self set:i to:mr::presetNorm(pr, i)];
+    mPreset = pr; mSel = -1; [self layoutControls]; [self setNeedsDisplay:YES];
 }
 
 - (void)popChoice:(int)param event:(NSEvent*)e {

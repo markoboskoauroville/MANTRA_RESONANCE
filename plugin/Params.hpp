@@ -141,6 +141,24 @@ inline double defaultNorm(int id) {
     }
 }
 
+struct PresetItem { int id; double value; };
+struct Preset { const char* name; int n; PresetItem items[6]; };
+static const Preset kPresets[] = {
+    {"Default", 0, {}},
+    {"Gentle", 3, {{pDepth, 3.0}, {pDetail, 4.0}, {pRelease, 4.0}}},
+    {"Deep clean", 4, {{pDepth, 7.5}, {pDetail, 6.0}, {pMaxCut, 9.0}, {pRelease, 2.0}}},
+    {"Fine detail", 3, {{pDepth, 4.5}, {pDetail, 8.5}, {pMaxCut, 6.0}}},
+    {"Slow and wide", 4, {{pDepth, 4.0}, {pDetail, 2.0}, {pAttack, 7.5}, {pRelease, 6.0}}},
+    {"Hard tame", 3, {{pMode, 1.0}, {pDepth, 5.5}, {pAttack, 3.0}}},
+    {"Parallel 50", 2, {{pDepth, 7.0}, {pMix, 50.0}}},
+};
+constexpr int kNumPresets = (int)(sizeof(kPresets) / sizeof(kPresets[0]));
+inline double presetNorm(int preset, int id) {
+    const Preset& P = kPresets[preset];
+    for (int i = 0; i < P.n; ++i) if (P.items[i].id == id) return std::fmin(std::fmax(normOf(id, P.items[i].value), 0.0), 1.0);
+    return defaultNorm(id);
+}
+
 template <typename Get> inline void makeSettings(Settings& s, Get get) {
     std::memset((void*)&s, 0, sizeof(Settings));
     auto v = [&](int id) { return valueOf(id, (double)get(id)); };
