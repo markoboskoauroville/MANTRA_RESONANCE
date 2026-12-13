@@ -73,6 +73,7 @@ public:
             norm[k] = 1.0 / (hi - lo + 1.0);
         }
     }
+    double count(int k) const { return 1.0 / norm[k]; }
     void run(const double* P, double* out) {
         C[0] = 0; for (int k = 0; k < nb; ++k) C[k + 1] = C[k] + P[k];
         for (int k = 0; k < nb; ++k) {
@@ -94,7 +95,7 @@ inline double lerpTab(const double* x, const double* y, int n, double v) {
 }
 
 struct Theta {
-    double c, R0, R1, gam, bn0, qn, bw0, qw, bp0, qp, w_hi, w_fc, w_sl, w_fd, w_dr, t_att, t_rel, t_pow;
+    double c, R0, R1, gam, bn0, qn, bw0, qw, bp0, qp, w_hi, w_fc, w_sl, w_fd, w_dr, t_att, t_rel, t_pow, g_s0, g_sw, g_tilt;
 };
 
 inline Theta thetaFor(const Settings& s) {
@@ -111,11 +112,17 @@ inline Theta thetaFor(const Settings& s) {
     t.bp0 *= std::exp(lerpTab(gen::DETAIL_X, gen::DETAIL_LN_BP, gen::DETAIL_N, d));
     t.qp *= std::exp(lerpTab(gen::DETAIL_X, gen::DETAIL_LN_BP, gen::DETAIL_N, d));
     t.c *= std::exp(lerpTab(gen::DETAIL_X, gen::DETAIL_LN_C, gen::DETAIL_N, d));
+    t.w_hi *= std::exp(lerpTab(gen::DETAIL_X, gen::DETAIL_LN_WHI, gen::DETAIL_N, d));
+    t.w_fc *= std::exp(lerpTab(gen::DETAIL_X, gen::DETAIL_LN_WFC, gen::DETAIL_N, d));
+    t.w_sl *= std::exp(lerpTab(gen::DETAIL_X, gen::DETAIL_LN_WSL, gen::DETAIL_N, d));
+    t.w_fd *= std::exp(lerpTab(gen::DETAIL_X, gen::DETAIL_LN_WFD, gen::DETAIL_N, d));
+    t.w_dr = std::clamp(t.w_dr + lerpTab(gen::DETAIL_X, gen::DETAIL_WDR, gen::DETAIL_N, d), 0.05, 1.5);
     double dp = std::clamp((double)s.depth, 0.0, 10.0);
     t.c *= lerpTab(gen::DEPTH_X, gen::DEPTH_C, gen::DEPTH_N, dp);
     t.R0 += lerpTab(gen::DEPTH_X, gen::DEPTH_R0, gen::DEPTH_N, dp);
     t.R1 += lerpTab(gen::DEPTH_X, gen::DEPTH_R1, gen::DEPTH_N, dp);
     if (t.R1 < t.R0 + 1.0) t.R1 = t.R0 + 1.0;
+    t.g_s0 = lerpTab(gen::DEPTH_X, gen::DEPTH_GS0, gen::DEPTH_N, dp); t.g_sw = gen::GATE_SW; t.g_tilt = gen::GATE_TILT;
     t.t_att *= std::pow(10.0, gen::TIME_DEC * ((double)s.attack - 5.0));
     t.t_rel *= std::pow(10.0, gen::REL_DEC * ((double)s.release - 3.0));
     return t;
@@ -165,7 +172,7 @@ public:
             for (auto& q : Xq[c]) q.assign(N, {0.f, 0.f});
         }
         P.assign(nb, 0.0); Pc[0].assign(nb, 0.0); Pc[1].assign(nb, 0.0); Pn.assign(nb, 0.0); Pg.assign(nb, 0.0); E.assign(nb, 0.0); Gt.assign(nb, 0.0);
-        W.assign(nb, 1.0); Dm.assign(nb, 1.0); Dpre.assign(nb, 1.0); aAtt.assign(nb, 0.0); aRel.assign(nb, 0.0); wHard.assign(nb, 0.0);
+        W.assign(nb, 1.0); Dm.assign(nb, 1.0); Dpre.assign(nb, 1.0); aAtt.assign(nb, 0.0); aRel.assign(nb, 0.0); wHard.assign(nb, 0.0); Sg.assign(nb, 0.0); gTilt.assign(nb, 0.0); gCnt.assign(nb, 1.0);
         buf.assign(N, {0.f, 0.f}); cep.assign(N, {0.f, 0.f}); H.assign(nb, {1.f, 0.f});
         freq.resize(nb); for (int k = 0; k < nb; ++k) freq[k] = (double)k * sr / (double)N;
         for (int i = 0; i < kDisp; ++i) { dispF[i] = 20.0 * std::pow(1000.0, (double)i / (double)(kDisp - 1)); dispGR[0][i] = dispGR[1][i] = 0.f; dispIn[i] = -120.f; dispCurve[i] = 1.f; }
@@ -219,7 +226,7 @@ private:
         hop = N / div; la = look / hop; if (la > kMaxLook) la = kMaxLook;
         if (hopChange) { cnt = 0; qHead = 0; }
         th = thetaFor(cur);
-        std::vector<double> wn(nb), ww(nb), wp(nb);
+        std::vector<double> wn(nb), ww(nb), wp(nb), wg(nb), wh(nb);
         for (int k = 0; k < nb; ++k) {
             double f = freq[k], fs = std::max(f, 30.0) / 1000.0;
             double lowW = 1.0 / (1.0 + (f / 500.0) * (f / 500.0)), highW = 1.0 / (1.0 + (2000.0 / std::max(f, 1.0)) * (2000.0 / std::max(f, 1.0)));
@@ -237,8 +244,12 @@ private:
             double ta = th.t_att * std::pow(fs, -th.t_pow) * aT, tr = th.t_rel * std::pow(fs, -th.t_pow) * rT;
             aAtt[k] = std::exp(-(double)hop / sr / std::max(ta, 1e-5)); aRel[k] = std::exp(-(double)hop / sr / std::max(tr, 1e-5));
             wHard[k] = gen::HARD_TILT_DB_OCT * std::log2(std::max(f, 20.0) / 1000.0);
+            wg[k] = std::sqrt(100.0 * 100.0 + gen::GATE_Q * f * gen::GATE_Q * f);
+            wh[k] = std::sqrt(gen::HARD_B0 * gen::HARD_B0 + gen::HARD_Q * f * gen::HARD_Q * f);
+            gTilt[k] = th.g_tilt * std::log2(std::max(f, 30.0) / 1000.0);
         }
-        sn.init(wn, sr, nb); sw.init(ww, sr, nb); sp.init(wp, sr, nb);
+        sn.init(wn, sr, nb); sw.init(ww, sr, nb); sp.init(wp, sr, nb); sg.init(wg, sr, nb); sh.init(wh, sr, nb);
+        for (int k = 0; k < nb; ++k) gCnt[k] = sg.count(k);
         curveFor(cur, dispCurve);
     }
 
@@ -249,20 +260,24 @@ private:
         sn.run(Pn.data(), E.data());                 // E used as scratch for the narrow mean
         std::swap(Pn, E);                            // Pn = narrow mean, E = weighted input
         if (cur.mode == 0) {
+            double tot = 0.0; for (int k = 0; k < nb; ++k) tot += E[k];
+            sg.run(E.data(), Sg.data());
             for (int k = 0; k < nb; ++k) Pg[k] = std::pow(E[k] + 1e-30, th.gam);
             sw.run(Pg.data(), E.data());
             const double ig = 1.0 / th.gam, span = 1.0 / (th.R1 - th.R0);
             for (int k = 0; k < nb; ++k) {
                 double e = std::pow(std::max(E[k], 0.0), ig) + 1e-14;
                 double R = 10.0 * std::log10((Pn[k] + 1e-14) / e);
-                Gt[k] = -th.c * W[k] * Dm[k] * ramp((R - th.R0) * span);
+                double S = 10.0 * std::log10(Sg[k] * gCnt[k] / (tot + 1e-14) + 1e-14) + gTilt[k];
+                Gt[k] = -th.c * W[k] * Dm[k] * ramp((R - th.R0) * span) * ramp((S - th.g_s0) / th.g_sw);
             }
         } else {
             const double lvlNorm = 8.0 / ((double)N * (double)N) * gen::HARD_BAND_NORM;
             const double T = lerpTab(gen::HARD_X, gen::HARD_T, gen::HARD_N, std::clamp((double)cur.depth, 0.0, 10.0)), K = gen::HARD_KNEE, ratio = gen::HARD_RATIO;
             const double dsc = std::exp(lerpTab(gen::DETAIL_X, gen::DETAIL_LN_C, gen::DETAIL_N, std::clamp((double)cur.detail, 0.0, 10.0)));
+            sh.run(E.data(), Pg.data());             // the level detector's own, finer band
             for (int k = 0; k < nb; ++k) {
-                double L = 10.0 * std::log10(Pn[k] * lvlNorm + 1e-20) + wHard[k];
+                double L = 10.0 * std::log10(Pg[k] * lvlNorm + 1e-20) + wHard[k];
                 double over = L - T, r;
                 if (over < -K / 2) r = 0.0; else if (over > K / 2) r = over; else r = (over + K / 2) * (over + K / 2) / (2.0 * K);
                 Gt[k] = -ratio * dsc * Dm[k] * r;
@@ -340,10 +355,10 @@ private:
     double sr = 48000.0; int nch = 2, N = 2048, nb = 1025, hop = 256, look = 256, la = 1, dryLen = 0;
     int pos = 0, dryPos = 0, cnt = 0, qHead = 0;
     bool haveSettings = false; Settings cur; Theta th{};
-    FFT fft; Smoother sn, sw, sp;
+    FFT fft; Smoother sn, sw, sp, sg, sh;
     std::vector<float> win, inRing[kMaxCh], outRing[kMaxCh], dry[kMaxCh];
     std::vector<std::complex<float>> Xq[kMaxCh][kMaxLook + 1], buf, cep, H;
-    std::vector<double> G[kMaxCh], Gs[kMaxCh], P, Pc[kMaxCh], Pn, Pg, E, Gt, W, Dm, Dpre, aAtt, aRel, wHard, freq;
+    std::vector<double> G[kMaxCh], Gs[kMaxCh], P, Pc[kMaxCh], Pn, Pg, E, Gt, W, Dm, Dpre, aAtt, aRel, wHard, Sg, gTilt, gCnt, freq;
 };
 
 } // namespace mr
