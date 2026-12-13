@@ -275,12 +275,17 @@ private:
             const double lvlNorm = 8.0 / ((double)N * (double)N) * gen::HARD_BAND_NORM;
             const double T = lerpTab(gen::HARD_X, gen::HARD_T, gen::HARD_N, std::clamp((double)cur.depth, 0.0, 10.0)), K = gen::HARD_KNEE, ratio = gen::HARD_RATIO;
             const double dsc = std::exp(lerpTab(gen::DETAIL_X, gen::DETAIL_LN_C, gen::DETAIL_N, std::clamp((double)cur.detail, 0.0, 10.0)));
-            sh.run(E.data(), Pg.data());             // the level detector's own, finer band
+            sh.run(E.data(), Sg.data());             // the level detector's own band (Sg is free in this mode)
+            for (int k = 0; k < nb; ++k) Pg[k] = std::pow(E[k] + 1e-30, th.gam);
+            sw.run(Pg.data(), E.data());
+            const double ig = 1.0 / th.gam, ta = gen::HARD_TON_A, tspan = 1.0 / gen::HARD_TON_RS;
             for (int k = 0; k < nb; ++k) {
-                double L = 10.0 * std::log10(Pg[k] * lvlNorm + 1e-20) + wHard[k];
+                double e = std::pow(std::max(E[k], 0.0), ig) + 1e-14;
+                double ton = ta + (1.0 - ta) * ramp((10.0 * std::log10((Sg[k] + 1e-14) / e) - gen::HARD_TON_R0) * tspan);
+                double L = 10.0 * std::log10(Sg[k] * lvlNorm + 1e-20) + wHard[k];
                 double over = L - T, r;
                 if (over < -K / 2) r = 0.0; else if (over > K / 2) r = over; else r = (over + K / 2) * (over + K / 2) / (2.0 * K);
-                Gt[k] = -ratio * dsc * Dm[k] * r;
+                Gt[k] = -ratio * dsc * Dm[k] * ton * r;
             }
         }
         for (int k = 0; k < nb; ++k) {
