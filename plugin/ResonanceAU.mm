@@ -199,18 +199,18 @@ NSColor* rgb(int r, int g, int b, CGFloat a = 1.0) { return [NSColor colorWithSR
     mCtls.push_back({NSMakeRect(kLeft + 12, 7, 34, 20), mr::pSidechain, cToggle, "sc"});
     mCtls.push_back({NSMakeRect(kW - 150, 7, 110, 20), mr::pLinearPhase, cToggle, "linear phase"});
     if (mSideOpen) {
-        CGFloat sx = kLeft + 24, y = kTop + 30; const CGFloat bw = 50, lh = 40;
-        mCtls.push_back({NSMakeRect(sx + 4, y, 100, 20), mr::pStereoMode, cSwitch2, "stereo"}); y += lh;
+        CGFloat sx = kLeft + 26, y = kTop + 14; const CGFloat bw = 54, lh = 44;
+        mCtls.push_back({NSMakeRect(sx, y, 112, 20), mr::pStereoMode, cSwitch2, "stereo"}); y += lh;
         mCtls.push_back({NSMakeRect(sx, y, bw, 20), mr::pStereoLink, cBox, "link"});
-        mCtls.push_back({NSMakeRect(sx + bw + 6, y, bw + 6, 20), mr::pStereoFocus, cBox, "focus"}); y += lh + 22;
-        static const char* const tl[3] = {"detail tilt", "attack tilt", "release tilt"};
+        mCtls.push_back({NSMakeRect(sx + bw + 4, y, bw, 20), mr::pStereoFocus, cBox, "focus"}); y += lh + 10;
+        static const char* const tl[3] = {"detail tilt  low", "attack tilt  low", "release tilt  low"};
         for (int i = 0; i < 3; ++i) {
             mCtls.push_back({NSMakeRect(sx, y, bw, 20), mr::pDetailTiltLow + 2 * i, cBox, tl[i]});
-            mCtls.push_back({NSMakeRect(sx + bw + 6, y, bw, 20), mr::pDetailTiltHigh + 2 * i, cBox, ""}); y += lh;
+            mCtls.push_back({NSMakeRect(sx + bw + 4, y, bw, 20), mr::pDetailTiltHigh + 2 * i, cBox, "      high"}); y += lh;
         }
-        y += 22;
-        mCtls.push_back({NSMakeRect(sx, y, bw + 4, 20), mr::pMaxCut, cBox, "max cut"});
-        mCtls.push_back({NSMakeRect(sx + bw + 8, y, bw + 4, 20), mr::pWetTrim, cBox, "wet trim"});
+        y += 10;
+        mCtls.push_back({NSMakeRect(sx, y, bw, 20), mr::pMaxCut, cBox, "max cut"});
+        mCtls.push_back({NSMakeRect(sx + bw + 4, y, bw, 20), mr::pWetTrim, cBox, "wet trim"});
     }
     if (mSel >= 0) {
         int o = mr::pBand0 + mSel * mr::kBandFields; NSRect g = [self graphRect]; CGFloat y = NSMaxY(g) + 5, x = g.origin.x;
@@ -315,7 +315,8 @@ NSColor* rgb(int r, int g, int b, CGFloat a = 1.0) { return [NSColor colorWithSR
                 break;
             }
             case cBox: {
-                if (label.length) [self text:label at:NSMakePoint(c.r.origin.x - 38, c.r.origin.y - 14 + 16) size:10 color:dim centeredIn:0];
+                BOOL side = c.r.origin.x < kLeft + 18 + kSide && c.r.origin.y > kTop && c.r.origin.y < kH - kFoot;
+                if (label.length) [self text:label at:(side ? NSMakePoint(c.r.origin.x, c.r.origin.y - 14) : NSMakePoint(c.r.origin.x - 38, c.r.origin.y + 2)) size:10 color:dim centeredIn:0];
                 [rgb(18, 23, 34) setFill]; [[NSBezierPath bezierPathWithRoundedRect:c.r xRadius:4 yRadius:4] fill];
                 [self text:txt at:NSMakePoint(c.r.origin.x, c.r.origin.y + 3) size:11 color:ink centeredIn:c.r.size.width];
                 break;
@@ -342,11 +343,6 @@ NSColor* rgb(int r, int g, int b, CGFloat a = 1.0) { return [NSColor colorWithSR
                 break;
             }
         }
-    }
-    if (mSideOpen) {
-        CGFloat sx = kLeft + 24;
-        [self text:@"low" at:NSMakePoint(sx, kTop + 30 + 40 + 40 + 6) size:9 color:dim centeredIn:50];
-        [self text:@"high" at:NSMakePoint(sx + 56, kTop + 30 + 40 + 40 + 6) size:9 color:dim centeredIn:50];
     }
 }
 

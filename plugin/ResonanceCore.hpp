@@ -117,7 +117,7 @@ inline Theta thetaFor(const Settings& s) {
     t.R1 += lerpTab(gen::DEPTH_X, gen::DEPTH_R1, gen::DEPTH_N, dp);
     if (t.R1 < t.R0 + 1.0) t.R1 = t.R0 + 1.0;
     t.t_att *= std::pow(10.0, gen::TIME_DEC * ((double)s.attack - 5.0));
-    t.t_rel *= std::pow(10.0, gen::TIME_DEC * ((double)s.release - 3.0));
+    t.t_rel *= std::pow(10.0, gen::REL_DEC * ((double)s.release - 3.0));
     return t;
 }
 
