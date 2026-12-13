@@ -242,7 +242,8 @@ NSColor* rgb(int r, int g, int b, CGFloat a = 1.0) { return [NSColor colorWithSR
     [panel setFill]; NSRectFill(NSMakeRect(0, 0, kLeft, kH));
     NSRectFill(NSMakeRect(kLeft, 0, kW - kLeft, kTop)); NSRectFill(NSMakeRect(kLeft, kH - kFoot, kW - kLeft, kFoot));
     [self text:@"resonance" at:NSMakePoint(0, 22) size:22 color:ink centeredIn:kLeft];
-    [self text:[NSString stringWithFormat:@"Mantra  v%d", MR_VERSION] at:NSMakePoint(0, 52) size:10 color:dim centeredIn:kLeft];
+    [self text:@"Mantra" at:NSMakePoint(0, 52) size:10 color:dim centeredIn:kLeft];
+    [self text:[NSString stringWithFormat:@"v%d", MR_VERSION] at:NSMakePoint(kW - 32, 11) size:10 color:dim centeredIn:0];   // the one version display: top right, next to linear phase, from the build's whole number
     [self text:@"Default" at:NSMakePoint(kLeft + 70, 9) size:12 color:ink centeredIn:0];
     if (mSideOpen) {
         [rgb(29, 36, 52) setFill]; NSRectFill(NSMakeRect(kLeft + 18, kTop, kSide, kH - kTop - kFoot));

@@ -122,7 +122,9 @@ inline Theta thetaFor(const Settings& s) {
     t.R0 += lerpTab(gen::DEPTH_X, gen::DEPTH_R0, gen::DEPTH_N, dp);
     t.R1 += lerpTab(gen::DEPTH_X, gen::DEPTH_R1, gen::DEPTH_N, dp);
     if (t.R1 < t.R0 + 1.0) t.R1 = t.R0 + 1.0;
-    t.g_s0 = lerpTab(gen::DEPTH_X, gen::DEPTH_GS0, gen::DEPTH_N, dp); t.g_sw = gen::GATE_SW; t.g_tilt = gen::GATE_TILT;
+    t.g_s0 = lerpTab(gen::DEPTH_X, gen::DEPTH_GS0, gen::DEPTH_N, dp) + lerpTab(gen::DETAIL_X, gen::DETAIL_GS0, gen::DETAIL_N, d);
+    t.g_sw = lerpTab(gen::DEPTH_X, gen::DEPTH_GSW, gen::DEPTH_N, dp); t.g_tilt = lerpTab(gen::DEPTH_X, gen::DEPTH_GTILT, gen::DEPTH_N, dp);
+    t.bw0 *= std::exp(lerpTab(gen::DEPTH_X, gen::DEPTH_LN_BW0, gen::DEPTH_N, dp)); t.qw *= std::exp(lerpTab(gen::DEPTH_X, gen::DEPTH_LN_QW, gen::DEPTH_N, dp));
     t.t_att *= std::pow(10.0, gen::TIME_DEC * ((double)s.attack - 5.0));
     t.t_rel *= std::pow(10.0, gen::REL_DEC * ((double)s.release - 3.0));
     return t;
