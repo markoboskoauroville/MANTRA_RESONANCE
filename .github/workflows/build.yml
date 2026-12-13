@@ -1,0 +1,28 @@
+# TEMPLATE mac-swift.yml from MANTRA_MANIFEST/workflows (source: G815_LIGHTS build.yml). Changed: APP (here the .component
+# name in build/), VERSION_FILE (a plain number), the pack name. build.sh signs with "${SIGN:-Mantra Apps}"; here SIGN=-.
+name: build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  APP: "Mantra Resonance"
+  VERSION_FILE: VERSION
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: SIGN=- NO_INSTALL=1 ./build.sh
+      - name: Pack
+        run: cd build && ditto -c -k --keepParent "$APP.component" component.zip
+      - name: Release (Latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(cat "$VERSION_FILE")
+          if gh release view "v$V" >/dev/null 2>&1; then echo "release v$V exists: never overwritten"; exit 1
+          else gh release create "v$V" build/component.zip --target "$GITHUB_SHA" --latest --title "$APP v$V" --notes "v$V"; fi

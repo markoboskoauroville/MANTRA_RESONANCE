@@ -1,0 +1,46 @@
+#include <cstdio>
+#include <cstdlib>
+#include "../plugin/Params.hpp"
+
+static double rmsDb(const std::vector<float>& a, const std::vector<float>& b, int from, int to) {
+    double sa = 0, sb = 0; for (int i = from; i < to; ++i) { sa += (double)a[i] * a[i]; sb += (double)b[i] * b[i]; }
+    return 10.0 * std::log10((sa + 1e-30) / (sb + 1e-30));
+}
+
+int main() {
+    const int n = 48000 * 2; int fails = 0;
+    mr::Engine e; e.prepare(48000.0, 2);
+    const int L = e.latency();
+    std::printf("latency %d samples\n", L);
+    if (L != 2304) { std::printf("FAIL latency\n"); ++fails; }
+    float norm[mr::kNumParams]; for (int i = 0; i < mr::kNumParams; ++i) norm[i] = (float)mr::defaultNorm(i);
+    auto run = [&](std::vector<float>& x, std::vector<float>& y) {
+        mr::Settings s; mr::makeSettings(s, [&](int id) { return norm[id]; });
+        e.reset(); std::vector<float> x2(x), y2(n);
+        const float* in[2] = {x.data(), x2.data()}; float* out[2] = {y.data(), y2.data()};
+        for (int o = 0; o < n; o += 512) { const float* ip[2] = {in[0] + o, in[1] + o}; float* op[2] = {out[0] + o, out[1] + o}; e.process(ip, op, std::min(512, n - o), s); }
+    };
+    std::vector<float> x(n), y(n), d(n);
+    unsigned r = 12345; for (int i = 0; i < n; ++i) { r = r * 1664525u + 1013904223u; x[i] = ((float)(r >> 8) / 8388608.0f - 1.0f) * 0.1f; }
+    norm[mr::pDepth] = 0.f; run(x, y);
+    double err = 0, ref = 0; for (int i = L + 4096; i < n; ++i) { double q = y[i] - x[i - L]; err += q * q; ref += (double)x[i - L] * x[i - L]; }
+    std::printf("depth 0 reconstruction error %.1f dB\n", 10 * std::log10(err / ref + 1e-30));
+    if (10 * std::log10(err / ref + 1e-30) > -80.0) { std::printf("FAIL reconstruction\n"); ++fails; }
+    for (int i = 0; i < n; ++i) x[i] = 0.1414f * std::sin(2.0 * 3.14159265358979 * 4000.0 * i / 48000.0);
+    norm[mr::pDepth] = 0.5f; run(x, y);
+    for (int i = 0; i < n; ++i) d[i] = i >= L ? x[i - L] : 0.f;
+    double g = rmsDb(y, d, 48000, n - 100);
+    std::printf("4 kHz sine, depth 5: gain %.2f dB\n", g);
+    if (!(g < -0.5 && g > -40.0)) { std::printf("FAIL sine reduction\n"); ++fails; }
+    std::vector<float> yd(n); norm[mr::pDelta] = 1.f; run(x, yd); norm[mr::pDelta] = 0.f;
+    err = 0; ref = 0; for (int i = L + 4096; i < n; ++i) { double q = d[i] - y[i] - yd[i]; err += q * q; ref += (double)d[i] * d[i]; }
+    std::printf("delta null %.1f dB\n", 10 * std::log10(err / ref + 1e-30));
+    if (10 * std::log10(err / ref + 1e-30) > -80.0) { std::printf("FAIL delta\n"); ++fails; }
+    norm[mr::pMode] = 1.f; norm[mr::pLinearPhase] = 1.f; norm[mr::pQuality] = 0.5f; run(x, y);
+    for (int i = 0; i < n; ++i) if (!std::isfinite(y[i])) { std::printf("FAIL not finite\n"); ++fails; break; }
+    std::printf("hard / linear / high: gain %.2f dB\n", rmsDb(y, d, 48000, n - 100));
+    std::printf("texts: %s | %s | %s | %s | %s\n", mr::textOf(mr::pBand0 + mr::bFreq, mr::defaultNorm(mr::pBand0 + mr::bFreq)).c_str(), mr::textOf(mr::pMaxCut, 1.0).c_str(),
+                mr::textOf(mr::pStereoFocus, 0.5).c_str(), mr::textOf(mr::pDetailTiltLow, 0.5).c_str(), mr::textOf(mr::pBand0 + 8 + mr::bShape, mr::defaultNorm(mr::pBand0 + 8 + mr::bShape)).c_str());
+    std::printf(fails ? "CORE TEST FAILED (%d)\n" : "core test passed\n", fails);
+    return fails ? 1 : 0;
+}
