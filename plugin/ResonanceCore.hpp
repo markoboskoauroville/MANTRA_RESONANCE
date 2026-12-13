@@ -102,7 +102,7 @@ inline double lerpTab(const double* x, const double* y, int n, double v) {
 }
 
 struct Theta {
-    double c, R0, R1, gam, bn0, qn, bw0, qw, bp0, qp, w_hi, w_fc, w_sl, w_fd, w_dr, t_att, t_rel, t_pow, t_powr, g_s0, g_sw, g_tilt;
+    double c, R0, R1, gam, bn0, qn, bw0, qw, bp0, qp, w_hi, w_fc, w_sl, w_fd, w_dr, t_att, t_rel, t_pow, t_powr, g_s0, g_sw, g_tilt, sa_c;
 };
 
 inline Theta thetaFor(const Settings& s) {
@@ -132,6 +132,10 @@ inline Theta thetaFor(const Settings& s) {
     t.g_s0 = lerpTab(gen::DEPTH_X, gen::DEPTH_GS0, gen::DEPTH_N, dp) + lerpTab(gen::DETAIL_X, gen::DETAIL_GS0, gen::DETAIL_N, d);
     t.g_sw = lerpTab(gen::DEPTH_X, gen::DEPTH_GSW, gen::DEPTH_N, dp); t.g_tilt = lerpTab(gen::DEPTH_X, gen::DEPTH_GTILT, gen::DEPTH_N, dp);
     if (s.mode == 0) { t.bw0 *= std::exp(lerpTab(gen::DEPTH_X, gen::DEPTH_LN_BW0, gen::DEPTH_N, dp)); t.qw *= std::exp(lerpTab(gen::DEPTH_X, gen::DEPTH_LN_QW, gen::DEPTH_N, dp)); }   // the hard law's tonal measure keeps the reference band it was fitted with
+    {
+        const double w = (s.mode == 0) ? lerpTab(gen::DEPTH_X, gen::DEPTH_SA, gen::DEPTH_N, dp) * lerpTab(gen::DETAIL_X, gen::DETAIL_SA, gen::DETAIL_N, d) * lerpTab(gen::REL_X, gen::REL_SA, gen::REL_N, std::clamp((double)s.release, 0.0, 10.0)) : 0.0;
+        t.sa_c = gen::SA_C * w; t.c *= std::exp(w * gen::SA_LNC); t.g_s0 += w * gen::SA_GS;
+    }
     t.t_att *= std::exp(lerpTab(gen::ATT_X, gen::ATT_LN, gen::ATT_N, std::clamp((double)s.attack, 0.0, 10.0)));
     t.t_rel *= std::exp(lerpTab(gen::REL_X, gen::REL_LN, gen::REL_N, std::clamp((double)s.release, 0.0, 10.0)));
     return t;
@@ -182,7 +186,7 @@ public:
             lpRing[c].assign(lpExtra + rateExtra + 1, 0.f); hist[c].assign(2 * LL, 0.f); irOld[c].assign(LL, 0.f); irNew[c].assign(LL, 0.f);
         }
         P.assign(nb, 0.0); Pc[0].assign(nb, 0.0); Pc[1].assign(nb, 0.0); Pn.assign(nb, 0.0); Pg.assign(nb, 0.0); E.assign(nb, 0.0); Gt.assign(nb, 0.0);
-        W.assign(nb, 1.0); Dm.assign(nb, 1.0); Dpre.assign(nb, 1.0); aAtt.assign(nb, 0.0); aRel.assign(nb, 0.0); wHard.assign(nb, 0.0); Sg.assign(nb, 0.0); gTilt.assign(nb, 0.0); gCnt.assign(nb, 1.0);
+        W.assign(nb, 1.0); Dm.assign(nb, 1.0); Dpre.assign(nb, 1.0); aAtt.assign(nb, 0.0); aRel.assign(nb, 0.0); wHard.assign(nb, 0.0); Sg.assign(nb, 0.0); gTilt.assign(nb, 0.0); gCnt.assign(nb, 1.0); saTilt.assign(nb, 1.0); nCnt.assign(nb, 1.0);
         buf.assign(N, {0.f, 0.f}); cep.assign(N, {0.f, 0.f}); H.assign(nb, {1.f, 0.f});
         freq.resize(nb); for (int k = 0; k < nb; ++k) freq[k] = (double)k * sr / (double)N;
         for (int i = 0; i < kDisp; ++i) { dispF[i] = 20.0 * std::pow(1000.0, (double)i / (double)(kDisp - 1)); dispGR[0][i] = dispGR[1][i] = 0.f; dispIn[i] = -120.f; dispCurve[i] = 1.f; }
@@ -288,9 +292,10 @@ private:
             wg[k] = std::sqrt(100.0 * 100.0 + gen::GATE_Q * f * gen::GATE_Q * f);
             wh[k] = std::sqrt(gen::HARD_B0 * gen::HARD_B0 + gen::HARD_Q * f * gen::HARD_Q * f);
             gTilt[k] = th.g_tilt * std::log2(std::max(f, 30.0) / 1000.0);
+            saTilt[k] = std::pow(10.0, gen::SA_T * std::log2(std::max(f, 30.0) / 1000.0) / 10.0);
         }
         sn.init(wn, sr, nb); sw.init(ww, sr, nb); sp.init(wp, sr, nb); sg.init(wg, sr, nb); sh.init(wh, sr, nb);
-        for (int k = 0; k < nb; ++k) gCnt[k] = sg.count(k);
+        for (int k = 0; k < nb; ++k) { gCnt[k] = sg.count(k); nCnt[k] = sn.count(k); }
         curveFor(cur, dispCurve);
     }
 
@@ -301,7 +306,8 @@ private:
         sn.run(Pn.data(), E.data(), gen::PASS_N);    // E used as scratch for the narrow mean
         std::swap(Pn, E);                            // Pn = narrow mean, E = weighted input
         if (cur.mode == 0) {
-            double tot = 0.0; for (int k = 0; k < nb; ++k) tot += E[k];
+            double tot = 0.0, totT = 1e-14; for (int k = 0; k < nb; ++k) { tot += E[k]; totT += E[k] * saTilt[k]; }
+            const bool share = th.sa_c > 1e-9;
             sg.run(E.data(), Sg.data());
             for (int k = 0; k < nb; ++k) Pg[k] = std::pow(E[k] + 1e-30, th.gam);
             sw.run(Pg.data(), E.data());
@@ -310,7 +316,9 @@ private:
                 double e = std::pow(std::max(E[k], 0.0), ig) + 1e-14;
                 double R = 10.0 * std::log10((Pn[k] + 1e-14) / e);
                 double S = 10.0 * std::log10(Sg[k] * gCnt[k] / (tot + 1e-14) + 1e-14) + gTilt[k];
-                Gt[k] = -th.c * W[k] * Dm[k] * ramp((R - th.R0) * span) * ramp((S - th.g_s0) / th.g_sw);
+                double g = th.c * ramp((R - th.R0) * span) * ramp((S - th.g_s0) / th.g_sw);
+                if (share) g += th.sa_c * std::pow(std::min(Pn[k] * nCnt[k] * saTilt[k] / totT, 1.0), gen::SA_P);
+                Gt[k] = -g * W[k] * Dm[k];
             }
         } else {
             const double lvlNorm = 8.0 / ((double)N * (double)N) * gen::HARD_BAND_NORM;
@@ -446,7 +454,7 @@ private:
     FFT fft; Smoother sn, sw, sp, sg, sh;
     std::vector<float> win, inRing[kMaxCh], outRing[kMaxCh], dry[kMaxCh];
     std::vector<std::complex<float>> Xq[kMaxCh][kMaxLook + 1], buf, cep, H;
-    std::vector<double> G[kMaxCh], Gs[kMaxCh], P, Pc[kMaxCh], Pn, Pg, E, Gt, W, Dm, Dpre, aAtt, aRel, wHard, Sg, gTilt, gCnt, freq;
+    std::vector<double> G[kMaxCh], Gs[kMaxCh], P, Pc[kMaxCh], Pn, Pg, E, Gt, W, Dm, Dpre, aAtt, aRel, wHard, Sg, gTilt, gCnt, saTilt, nCnt, freq;
 };
 
 } // namespace mr

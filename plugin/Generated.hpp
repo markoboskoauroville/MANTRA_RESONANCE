@@ -53,6 +53,14 @@ inline constexpr int PASS_N = 1;
 inline constexpr int PASS_P = 1;
 inline constexpr double HARD_LO_F = 0.0;
 inline constexpr double HARD_LO_DB = 0.0;
+inline constexpr double SA_C = 0.9841813530854728;
+inline constexpr double SA_P = 0.5327234015832127;
+inline constexpr double SA_T = 4.248654035142283;
+inline constexpr double SA_LNC = -0.39179410522920227;
+inline constexpr double SA_GS = 4.459143126737484;
+inline constexpr double DEPTH_SA[] = {0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+inline constexpr double DETAIL_SA[] = {0.0, 0.0, 1.0, 0.0, 0.0};
+inline constexpr double REL_SA[] = {1.0, 1.0, 1.0, 0.0};
 inline constexpr int ATT_N = 5;
 inline constexpr int REL_N = 4;
 } }
