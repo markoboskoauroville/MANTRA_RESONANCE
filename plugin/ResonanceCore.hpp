@@ -174,12 +174,12 @@ public:
         N = 2048 * mult; nb = N / 2 + 1; look = 256 * mult;
         fft.init(N);
         win.resize(N); for (int i = 0; i < N; ++i) win[i] = 0.5f - 0.5f * std::cos(2.0f * 3.14159265358979f * (float)i / (float)N);
-        dryLen = N + look + 8; lpExtra = 1152 * mult; LL = 512 * mult;
+        dryLen = N + look + 8; lpExtra = 1152 * mult; LL = 512 * mult; rateExtra = mult > 1 ? 48 * mult : 0;
         for (int c = 0; c < kMaxCh; ++c) {
             inRing[c].assign(N, 0.f); outRing[c].assign(N, 0.f); dry[c].assign(dryLen, 0.f);
             G[c].assign(nb, 0.0); Gs[c].assign(nb, 0.0); Gd[c].assign(nb, 0.0); Hq[c].assign((size_t)(kHoldMax + 1) * nb, 0.0); Dq[c].assign((size_t)(kHoldMax + 1) * nb, 0.0);
             for (auto& q : Xq[c]) q.assign(N, {0.f, 0.f});
-            lpRing[c].assign(lpExtra, 0.f); hist[c].assign(2 * LL, 0.f); irOld[c].assign(LL, 0.f); irNew[c].assign(LL, 0.f);
+            lpRing[c].assign(lpExtra + rateExtra + 1, 0.f); hist[c].assign(2 * LL, 0.f); irOld[c].assign(LL, 0.f); irNew[c].assign(LL, 0.f);
         }
         P.assign(nb, 0.0); Pc[0].assign(nb, 0.0); Pc[1].assign(nb, 0.0); Pn.assign(nb, 0.0); Pg.assign(nb, 0.0); E.assign(nb, 0.0); Gt.assign(nb, 0.0);
         W.assign(nb, 1.0); Dm.assign(nb, 1.0); Dpre.assign(nb, 1.0); aAtt.assign(nb, 0.0); aRel.assign(nb, 0.0); wHard.assign(nb, 0.0); Sg.assign(nb, 0.0); gTilt.assign(nb, 0.0); gCnt.assign(nb, 1.0);
@@ -200,7 +200,8 @@ public:
     }
     static int latencyFor(double sampleRate, bool linearPhase, bool lowLatency) {
         int mult = sampleRate > 100000.0 ? 4 : (sampleRate > 50000.0 ? 2 : 1);
-        return lowLatency ? 0 : 2304 * mult + (linearPhase ? 1152 * mult : 0);
+        const int rx = mult > 1 ? 48 * mult : 0;      // measured on the original: 96 more at 88.2 / 96 kHz, 192 more at 176.4 / 192 kHz, in every mode
+        return rx + (lowLatency ? 0 : 2304 * mult + (linearPhase ? 1152 * mult : 0));
     }
     int latency() const { return latencyFor(sr, haveSettings && cur.linearPhase, haveSettings && cur.lowLatency); }
 
@@ -208,7 +209,7 @@ public:
         if (!haveSettings || !(s == cur)) configure(s);
         const float wet = std::pow(10.f, cur.wetTrimDb / 20.f), outG = std::pow(10.f, cur.outTrimDb / 20.f), mix = cur.mix;
         const bool ms = (cur.stereoMode == 1 && nch == 2);
-        const bool ll = cur.lowLatency; const int xl = (!ll && cur.linearPhase) ? lpExtra : 0;
+        const bool ll = cur.lowLatency; const int xl = ((!ll && cur.linearPhase) ? lpExtra : 0) + rateExtra;
         for (int i = 0; i < n; ++i) {
             float x[kMaxCh];
             for (int c = 0; c < nch; ++c) x[c] = in[c][i];
@@ -241,7 +242,7 @@ public:
                 float o = (mix * wet * y[c] + (1.f - mix) * d[c]) * outG;
                 if (cur.delta) o = d[c] - o;
                 if (cur.bypass) o = d[c];
-                if (xl > 0) { float t = lpRing[c][lpPos]; lpRing[c][lpPos] = o; o = t; }   // linear phase: the further delay the mode reports
+                if (xl > 0) { float t = lpRing[c][lpPos]; lpRing[c][lpPos] = o; o = t; }   // the further delay the mode reports (linear phase; the high sample rates)
                 y[c] = o;
             }
             if (xl > 0) lpPos = (lpPos + 1) % xl;
@@ -436,7 +437,7 @@ private:
     }
 
     static constexpr int kMaxLook = 4, kHoldMax = 128;
-    int holdN = 0, delayN = 0, lpExtra = 1152, lpPos = 0, LL = 512, hp = 0;
+    int holdN = 0, delayN = 0, lpExtra = 1152, rateExtra = 0, lpPos = 0, LL = 512, hp = 0;
     std::vector<float> lpRing[kMaxCh], hist[kMaxCh], irOld[kMaxCh], irNew[kMaxCh];
     std::vector<double> Hq[kMaxCh], Dq[kMaxCh], Gd[kMaxCh]; int hHead[kMaxCh] = {0, 0}, dHead = 0;
     double sr = 48000.0; int nch = 2, N = 2048, nb = 1025, hop = 256, look = 256, la = 1, dryLen = 0;
