@@ -32,6 +32,7 @@ struct Settings {
     float maxCut = -1.f; // dB, < 0 = off
     float wetTrimDb = 0, mix = 1, outTrimDb = 0;
     bool delta = false, bypass = false;
+    bool sidechain = false;   // the detector listens to the key input (when one is connected) instead of the main
     Band bands[kBands];
     bool operator==(const Settings& o) const { return std::memcmp((const void*)this, (const void*)&o, sizeof(Settings)) == 0; }   // callers build it over zeroed bytes (makeSettings)
 };
@@ -180,21 +181,21 @@ public:
         win.resize(N); for (int i = 0; i < N; ++i) win[i] = 0.5f - 0.5f * std::cos(2.0f * 3.14159265358979f * (float)i / (float)N);
         dryLen = N + look + 8; lpExtra = 1152 * mult; LL = 512 * mult; rateExtra = mult > 1 ? 48 * mult : 0;
         for (int c = 0; c < kMaxCh; ++c) {
-            inRing[c].assign(N, 0.f); outRing[c].assign(N, 0.f); dry[c].assign(dryLen, 0.f);
+            inRing[c].assign(N, 0.f); keyRing[c].assign(N, 0.f); outRing[c].assign(N, 0.f); dry[c].assign(dryLen, 0.f);
             G[c].assign(nb, 0.0); Gs[c].assign(nb, 0.0); Gd[c].assign(nb, 0.0); Hq[c].assign((size_t)(kHoldMax + 1) * nb, 0.0); Dq[c].assign((size_t)(kHoldMax + 1) * nb, 0.0);
             for (auto& q : Xq[c]) q.assign(N, {0.f, 0.f});
             lpRing[c].assign(lpExtra + rateExtra + 1, 0.f); hist[c].assign(2 * LL, 0.f); irOld[c].assign(LL, 0.f); irNew[c].assign(LL, 0.f);
         }
         P.assign(nb, 0.0); Pc[0].assign(nb, 0.0); Pc[1].assign(nb, 0.0); Pn.assign(nb, 0.0); Pg.assign(nb, 0.0); E.assign(nb, 0.0); Gt.assign(nb, 0.0);
         W.assign(nb, 1.0); Dm.assign(nb, 1.0); Dpre.assign(nb, 1.0); aAtt.assign(nb, 0.0); aRel.assign(nb, 0.0); wHard.assign(nb, 0.0); Sg.assign(nb, 0.0); gTilt.assign(nb, 0.0); gCnt.assign(nb, 1.0); saTilt.assign(nb, 1.0); nCnt.assign(nb, 1.0);
-        buf.assign(N, {0.f, 0.f}); cep.assign(N, {0.f, 0.f}); H.assign(nb, {1.f, 0.f});
+        buf.assign(N, {0.f, 0.f}); cep.assign(N, {0.f, 0.f}); kbuf.assign(N, {0.f, 0.f}); H.assign(nb, {1.f, 0.f});
         freq.resize(nb); for (int k = 0; k < nb; ++k) freq[k] = (double)k * sr / (double)N;
         for (int i = 0; i < kDisp; ++i) { dispF[i] = 20.0 * std::pow(1000.0, (double)i / (double)(kDisp - 1)); dispGR[0][i] = dispGR[1][i] = 0.f; dispIn[i] = -120.f; dispCurve[i] = 1.f; }
         haveSettings = false; reset();
     }
     void reset() {
         for (int c = 0; c < kMaxCh; ++c) {
-            std::fill(inRing[c].begin(), inRing[c].end(), 0.f); std::fill(outRing[c].begin(), outRing[c].end(), 0.f);
+            std::fill(inRing[c].begin(), inRing[c].end(), 0.f); std::fill(keyRing[c].begin(), keyRing[c].end(), 0.f); std::fill(outRing[c].begin(), outRing[c].end(), 0.f);
             std::fill(dry[c].begin(), dry[c].end(), 0.f); std::fill(G[c].begin(), G[c].end(), 0.0); std::fill(Gd[c].begin(), Gd[c].end(), 0.0); std::fill(Hq[c].begin(), Hq[c].end(), 0.0); std::fill(Dq[c].begin(), Dq[c].end(), 0.0); hHead[c] = 0;
             for (auto& q : Xq[c]) std::fill(q.begin(), q.end(), std::complex<float>(0.f, 0.f));
             std::fill(lpRing[c].begin(), lpRing[c].end(), 0.f); std::fill(hist[c].begin(), hist[c].end(), 0.f);
@@ -209,15 +210,26 @@ public:
     }
     int latency() const { return latencyFor(sr, haveSettings && cur.linearPhase, haveSettings && cur.lowLatency); }
 
-    void process(const float* const* in, float* const* out, int n, const Settings& s) {
+    void process(const float* const* in, float* const* out, int n, const Settings& s, const float* const* key = nullptr, int keyCh = 0) {
         if (!haveSettings || !(s == cur)) configure(s);
         const float wet = std::pow(10.f, cur.wetTrimDb / 20.f), outG = std::pow(10.f, cur.outTrimDb / 20.f), mix = cur.mix;
         const bool ms = (cur.stereoMode == 1 && nch == 2);
+        const bool haveKey = key != nullptr && keyCh > 0;
+        keyOn = cur.sidechain && haveKey;      // switch off or nothing connected: the detector hears the main
         const bool ll = cur.lowLatency; const int xl = ((!ll && cur.linearPhase) ? lpExtra : 0) + rateExtra;
         for (int i = 0; i < n; ++i) {
             float x[kMaxCh];
             for (int c = 0; c < nch; ++c) x[c] = in[c][i];
             if (ms) { float m = 0.5f * (x[0] + x[1]), sd = 0.5f * (x[0] - x[1]); x[0] = m; x[1] = sd; }
+            {   // the key runs beside the main at the same place of the ring, so the cut keeps its look-ahead
+                float q[kMaxCh] = {0.f, 0.f};
+                if (haveKey) {
+                    if (nch == 1) q[0] = keyCh > 1 ? 0.5f * (key[0][i] + key[1][i]) : key[0][i];
+                    else { q[0] = key[0][i]; q[1] = key[keyCh > 1 ? 1 : 0][i]; }
+                    if (ms) { float m = 0.5f * (q[0] + q[1]), sd = 0.5f * (q[0] - q[1]); q[0] = m; q[1] = sd; }
+                }
+                for (int c = 0; c < nch; ++c) keyRing[c][pos] = q[c];
+            }
             float y[kMaxCh], d[kMaxCh];
             if (ll) {
                 hp = (hp + LL - 1) % LL;
@@ -337,6 +349,7 @@ private:
                 Gt[k] = -ratio * dsc * Dm[k] * ton * r;
             }
         }
+        if (keyOn) for (int k = 0; k < nb; ++k) Gt[k] *= keyGate;
         if (holdN > 0) {
             std::memcpy(hq.data() + (size_t)hHead * nb, Gt.data(), sizeof(double) * (size_t)nb);
             for (int i = 1; i <= holdN; ++i) {
@@ -356,6 +369,11 @@ private:
             auto& X = Xq[c][slot];
             for (int i = 0; i < N; ++i) X[i] = {inRing[c][(pos + i) % N] * win[i], 0.f};
             fft.run(X.data(), false);
+            if (keyOn) {
+                for (int i = 0; i < N; ++i) kbuf[i] = {keyRing[c][(pos + i) % N] * win[i], 0.f};
+                fft.run(kbuf.data(), false);
+                for (int k = 0; k < nb; ++k) Pc[c][k] = (double)std::norm(kbuf[k]);
+            } else
             for (int k = 0; k < nb; ++k) Pc[c][k] = (double)std::norm(X[k]);
         }
     }
@@ -366,6 +384,12 @@ private:
             for (int k = 0; k < nb; ++k) {
                 double mean = nch == 2 ? 0.5 * (Pc[0][k] + Pc[1][k]) : Pc[0][k];
                 P[k] = nDet == 1 ? mean : (1.0 - l) * Pc[c][k] + l * mean;
+            }
+            keyGate = 1.0;
+            if (keyOn) {
+                double e = 0.0; for (int k = 0; k < nb; ++k) e += P[k];
+                const double L = 10.0 * std::log10(2.0 * e / (0.375 * (double)N * (double)N) + 1e-20);      // dBFS rms of the frame
+                keyGate = ramp((L - kKeyLo) / (kKeyHi - kKeyLo));
             }
             detect(P.data(), G[c].data(), Hq[c], hHead[c]);
             std::memcpy(Dq[c].data() + (size_t)dHead * nb, G[c].data(), sizeof(double) * (size_t)nb);
@@ -445,6 +469,8 @@ private:
     }
 
     static constexpr int kMaxLook = 4, kHoldMax = 128;
+    static constexpr double kKeyLo = -60.0, kKeyHi = -48.0;      // dBFS rms of a key frame: no cut below, the full law above
+    bool keyOn = false; double keyGate = 1.0;
     int holdN = 0, delayN = 0, lpExtra = 1152, rateExtra = 0, lpPos = 0, LL = 512, hp = 0;
     std::vector<float> lpRing[kMaxCh], hist[kMaxCh], irOld[kMaxCh], irNew[kMaxCh];
     std::vector<double> Hq[kMaxCh], Dq[kMaxCh], Gd[kMaxCh]; int hHead[kMaxCh] = {0, 0}, dHead = 0;
@@ -452,8 +478,8 @@ private:
     int pos = 0, dryPos = 0, cnt = 0, qHead = 0;
     bool haveSettings = false; Settings cur; Theta th{};
     FFT fft; Smoother sn, sw, sp, sg, sh;
-    std::vector<float> win, inRing[kMaxCh], outRing[kMaxCh], dry[kMaxCh];
-    std::vector<std::complex<float>> Xq[kMaxCh][kMaxLook + 1], buf, cep, H;
+    std::vector<float> win, inRing[kMaxCh], keyRing[kMaxCh], outRing[kMaxCh], dry[kMaxCh];
+    std::vector<std::complex<float>> Xq[kMaxCh][kMaxLook + 1], buf, cep, kbuf, H;
     std::vector<double> G[kMaxCh], Gs[kMaxCh], P, Pc[kMaxCh], Pn, Pg, E, Gt, W, Dm, Dpre, aAtt, aRel, wHard, Sg, gTilt, gCnt, saTilt, nCnt, freq;
 };
 

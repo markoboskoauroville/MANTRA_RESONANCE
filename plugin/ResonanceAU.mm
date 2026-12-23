@@ -19,6 +19,8 @@ class MantraResonance : public ausdk::AUEffectBase {
 public:
     explicit MantraResonance(AudioComponentInstance ci) : ausdk::AUEffectBase(ci, true) {
         CreateElements();
+        SetNumberOfElements(kAudioUnitScope_Input, 2);      // input 0: the sound; input 1: the sidechain (key), optional
+        SetInputName(0, CFSTR("Input")); SetInputName(1, CFSTR("Sidechain"));
         Globals()->UseIndexedParameters(mr::kNumParams);
         for (int i = 0; i < mr::kNumParams; ++i) Globals()->SetParameter((AudioUnitParameterID)i, (AudioUnitParameterValue)mr::defaultNorm(i));
         engine.prepare(48000.0, 2);
@@ -109,6 +111,29 @@ public:
         return ausdk::AUEffectBase::GetProperty(inID, inScope, inElement, outData);
     }
 
+    void SetInputName(UInt32 element, CFStringRef name) { Input(element).SetName(name); }
+
+    OSStatus Render(AudioUnitRenderActionFlags& ioActionFlags, const AudioTimeStamp& inTimeStamp, UInt32 nFrames) AUSDK_RTSAFE override {
+        mKeyCh = 0; mKeyPos = 0;
+        auto key = GetInputOrError(1);
+        if (key && (*key).IsActive()) {
+            AudioUnitRenderActionFlags f = 0;
+            if ((*key).PullInput(f, inTimeStamp, 1, nFrames) == noErr) {
+                auto list = (*key).GetBufferListOrError();
+                if (list) {
+                    AudioBufferList& b = *list;
+                    const UInt32 nb = std::min<UInt32>(b.mNumberBuffers, (UInt32)mr::kMaxCh);
+                    for (UInt32 c = 0; c < nb; ++c) {
+                        if (b.mBuffers[c].mData == nullptr || b.mBuffers[c].mDataByteSize < nFrames * sizeof(float)) { mKeyCh = 0; break; }
+                        if (f & kAudioUnitRenderAction_OutputIsSilence) std::memset(b.mBuffers[c].mData, 0, nFrames * sizeof(float));
+                        mKey[c] = static_cast<const float*>(b.mBuffers[c].mData); mKeyCh = (int)c + 1;
+                    }
+                }
+            }
+        }
+        return ausdk::AUEffectBase::Render(ioActionFlags, inTimeStamp, nFrames);
+    }
+
     OSStatus ProcessBufferLists(AudioUnitRenderActionFlags& ioActionFlags, const AudioBufferList& inBuffer, AudioBufferList& outBuffer, UInt32 n) AUSDK_RTSAFE override {
         const UInt32 nch = std::min<UInt32>(std::min(inBuffer.mNumberBuffers, outBuffer.mNumberBuffers), (UInt32)mr::kMaxCh);
         if (nch == 0) return noErr;
@@ -116,7 +141,10 @@ public:
         mr::makeSettings(s, [this](int id) { return Globals()->GetParameter((AudioUnitParameterID)id); });
         const float* in[mr::kMaxCh]; float* out[mr::kMaxCh];
         for (UInt32 c = 0; c < nch; ++c) { in[c] = static_cast<const float*>(inBuffer.mBuffers[c].mData); out[c] = static_cast<float*>(outBuffer.mBuffers[c].mData); }
-        engine.process(in, out, (int)n, s);
+        const float* key[mr::kMaxCh] = {nullptr, nullptr};
+        for (int c = 0; c < mKeyCh; ++c) key[c] = mKey[c] + mKeyPos;
+        engine.process(in, out, (int)n, s, mKeyCh > 0 ? key : nullptr, mKeyCh);
+        mKeyPos += n;
         ioActionFlags &= ~kAudioUnitRenderAction_OutputIsSilence;
         return noErr;
     }
@@ -130,6 +158,7 @@ public:
     }
 
     mr::Engine engine;
+    const float* mKey[mr::kMaxCh] = {nullptr, nullptr}; int mKeyCh = 0; UInt32 mKeyPos = 0;
 };
 
 AUSDK_COMPONENT_ENTRY(ausdk::AUBaseFactory, MantraResonance)
@@ -209,7 +238,7 @@ NSColor* rgb(int r, int g, int b, CGFloat a = 1.0) { return [NSColor colorWithSR
     mCtls.push_back({NSMakeRect(fx + 300, fy, 70, 22), mr::pOutTrim, cBox, "out"});
     mCtls.push_back({NSMakeRect(fx + 440, fy, 80, 22), mr::pQuality, cChoice, "quality"});
     mCtls.push_back({NSMakeRect(fx + 530, fy, 104, 22), mr::pLowLatency, cToggle, "low latency"});
-    mCtls.push_back({NSMakeRect(kLeft + 12, 7, 34, 20), mr::pSidechain, cToggle, "sc"});
+    mCtls.push_back({NSMakeRect(kLeft + 8, 7, 58, 20), mr::pSidechain, cToggle, "sidechain"});
     mCtls.push_back({NSMakeRect(kW - 150, 7, 110, 20), mr::pLinearPhase, cToggle, "linear phase"});
     if (mSideOpen) {
         CGFloat sx = kLeft + 26, y = kTop + 14; const CGFloat bw = 54, lh = 44;
@@ -388,7 +417,7 @@ NSColor* rgb(int r, int g, int b, CGFloat a = 1.0) { return [NSColor colorWithSR
 - (void)mouseDown:(NSEvent*)e {
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil]; mLast = p; mDrag = -1; mNode = -1;
     if (NSPointInRect(p, NSMakeRect(kLeft, kTop, 18, 26))) { mSideOpen = !mSideOpen; [self layoutControls]; [self setNeedsDisplay:YES]; return; }
-    if (NSPointInRect(p, NSMakeRect(kLeft + 62, 4, 180, 26))) { [self popPresets:e]; return; }
+    if (NSPointInRect(p, NSMakeRect(kLeft + 69, 4, 173, 26))) { [self popPresets:e]; return; }
     for (int i = 0; i < 2; ++i) if (NSPointInRect(p, NSMakeRect(kLeft + 250 + 26 * i, 5, 24, 24))) { [self switchSlot:i]; return; }
     if (NSPointInRect(p, NSMakeRect(kLeft + 306, 5, 46, 24))) { mSlot[1 - mAB] = [self snapshot]; [self setNeedsDisplay:YES]; return; }
     int i = [self ctlAt:p];

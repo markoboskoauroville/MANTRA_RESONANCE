@@ -51,6 +51,30 @@ int main() {
     std::printf("low latency, depth 0: error against the input %.1f dB\n", 10 * std::log10(err / ref + 1e-30));
     if (10 * std::log10(err / ref + 1e-30) > -80.0) { std::printf("FAIL low-latency identity\n"); ++fails; }
     norm[mr::pLowLatency] = 0.f;
+    {
+        std::vector<float> ms2(n), key(n, 0.f), y0(n), y1(n), y2(n); unsigned q = 777;
+        for (int i = 0; i < n; ++i) { q = q * 1664525u + 1013904223u; ms2[i] = ((float)(q >> 8) / 8388608.0f - 1.0f) * 0.1f; }
+        auto runK = [&](const std::vector<float>& a, const std::vector<float>* k, std::vector<float>& o2) {
+            mr::Settings s; mr::makeSettings(s, [&](int id) { return norm[id]; }); e.reset(); std::vector<float> r2(n);
+            for (int o = 0; o < n; o += 512) { const int m = std::min(512, n - o); const float* ip[2] = {a.data() + o, a.data() + o}; float* op[2] = {o2.data() + o, r2.data() + o};
+                const float* kp[2] = {k ? k->data() + o : nullptr, k ? k->data() + o : nullptr}; e.process(ip, op, m, s, k ? kp : nullptr, k ? 2 : 0); }
+        };
+        auto differ = [&](const std::vector<float>& a, const std::vector<float>& b) { return std::memcmp(a.data(), b.data(), sizeof(float) * (size_t)n) != 0; };
+        std::vector<float> tone(n); for (int i = 0; i < n; ++i) tone[i] = 0.1414f * std::sin(2.0 * 3.14159265358979 * 1000.0 * i / 48000.0);
+        norm[mr::pDepth] = 0.8f;
+        runK(ms2, nullptr, y0); runK(ms2, &tone, y1); if (differ(y0, y1)) { std::printf("FAIL switch off is not the plain effect\n"); ++fails; }
+        norm[mr::pSidechain] = 1.f;
+        runK(ms2, nullptr, y1); if (differ(y0, y1)) { std::printf("FAIL switch on without a key is not the plain effect\n"); ++fails; }
+        runK(ms2, &key, y1); err = 0; ref = 0; for (int i = L + 4096; i < n; ++i) { double z = y1[i] - ms2[i - L]; err += z * z; ref += (double)ms2[i - L] * ms2[i - L]; }
+        std::printf("silent key: error against the input %.1f dB\n", 10 * std::log10(err / ref + 1e-30)); if (10 * std::log10(err / ref + 1e-30) > -80.0) { std::printf("FAIL silent key\n"); ++fails; }
+        for (double f : {1000.0, 250.0, 4000.0}) {
+            std::vector<float> a(n), al(n); for (int i = 0; i < n; ++i) a[i] = 0.05f * std::sin(2.0 * 3.14159265358979 * f * i / 48000.0);
+            for (int i = 0; i < n; ++i) al[i] = i >= L ? a[i - L] : 0.f;
+            runK(a, &tone, y2); double gk = rmsDb(y2, al, 48000, n - 100); std::printf("key 1 kHz, main %.0f Hz: gain %.2f dB\n", f, gk);
+            if (f == 1000.0 ? !(gk < -3.0) : !(gk > -0.5)) { std::printf("FAIL key cut\n"); ++fails; }
+        }
+        norm[mr::pSidechain] = 0.f; norm[mr::pDepth] = 0.5f;
+    }
     std::printf("texts: %s | %s | %s | %s | %s\n", mr::textOf(mr::pBand0 + mr::bFreq, mr::defaultNorm(mr::pBand0 + mr::bFreq)).c_str(), mr::textOf(mr::pMaxCut, 1.0).c_str(),
                 mr::textOf(mr::pStereoFocus, 0.5).c_str(), mr::textOf(mr::pDetailTiltLow, 0.5).c_str(), mr::textOf(mr::pBand0 + 8 + mr::bShape, mr::defaultNorm(mr::pBand0 + 8 + mr::bShape)).c_str());
     std::printf(fails ? "CORE TEST FAILED (%d)\n" : "core test passed\n", fails);

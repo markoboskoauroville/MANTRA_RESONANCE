@@ -168,7 +168,7 @@ template <typename Get> inline void makeSettings(Settings& s, Get get) {
     s.attackTiltHigh = (float)v(pAttackTiltHigh); s.releaseTiltLow = (float)v(pReleaseTiltLow); s.releaseTiltHigh = (float)v(pReleaseTiltHigh);
     s.stereoMode = (int)v(pStereoMode); s.link = (float)(v(pStereoLink) / 100.0); s.focus = (float)v(pStereoFocus);
     s.maxCut = (float)v(pMaxCut); s.wetTrimDb = (float)v(pWetTrim); s.mix = (float)(v(pMix) / 100.0); s.outTrimDb = (float)v(pOutTrim);
-    s.delta = v(pDelta) > 0.5; s.bypass = v(pBypass) > 0.5;
+    s.delta = v(pDelta) > 0.5; s.bypass = v(pBypass) > 0.5; s.sidechain = v(pSidechain) > 0.5;
     for (int b = 0; b < kBands; ++b) {
         int o = pBand0 + b * kBandFields; Band& B = s.bands[b];
         B.used = v(o + bUsed) > 0.5; B.enabled = v(o + bEnabled) > 0.5; B.freq = (float)v(o + bFreq); B.depth = (float)v(o + bDepth);
