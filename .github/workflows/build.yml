@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]   # whichever runner is free first releases; the other finds the release and stops
+        os: [macos-15, macos-26, macos-14, macos-15-intel]   # whichever runner is free first releases; the other finds the release and stops
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

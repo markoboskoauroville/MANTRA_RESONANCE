@@ -11,7 +11,8 @@ SDK=build/AudioUnitSDK
 git clone -q --depth 1 --branch AudioUnitSDK-1.4.0 https://github.com/apple/AudioUnitSDK.git "$SDK"
 FLAGS="-std=c++2b -O2 -arch arm64 -mmacosx-version-min=13.0 -I$SDK/include -Iplugin -DMR_VERSION=$V -Wno-unknown-warning-option -Wno-function-effects -Wno-deprecated-declarations"
 # 1. the core alone, tested before anything else
-clang++ $FLAGS -o build/core_test tests/core_test.cpp
+# (for the runner's own processor: an Intel runner cannot run an arm64 test; the plugin itself is always arm64)
+clang++ $(echo "$FLAGS" | sed "s/-arch arm64/-arch $(uname -m)/") -o build/core_test tests/core_test.cpp
 ./build/core_test
 # 2. the Audio Unit
 for f in AUBase AUBuffer AUBufferAllocator AUEffectBase AUInputElement AUOutputElement AUPlugInDispatch AUScopeElement ComponentBase; do
