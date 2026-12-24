@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <AudioUnit/AUCocoaUIView.h>
 #include <AudioToolbox/AudioUnitUtilities.h>
+#include <atomic>
 #include <AudioUnitSDK/AUEffectBase.h>
 #include "Params.hpp"
 #include "Diag.hpp"
@@ -11,6 +12,8 @@
 #endif
 
 static const AudioUnitPropertyID kMRProp_Engine = 64000;   // in-process pointer to the engine, for the editor's curves
+static const AudioUnitPropertyID kMRProp_RtHold = 64001;   // in-process pointer to RtHold, for the editor's RT button
+typedef std::atomic<int> RtHold;
 #define MR_STR2(x) #x
 #define MR_STR(x) MR_STR2(x)
 #ifndef MR_VERSION
@@ -52,8 +55,10 @@ public:
         OSStatus r = ausdk::AUEffectBase::SetParameter(inID, inScope, inElement, inValue, inBufferOffsetInFrames);
         if (r == noErr && inScope == kAudioUnitScope_Global && (inID == (AudioUnitParameterID)mr::pLinearPhase || inID == (AudioUnitParameterID)mr::pLowLatency) && LatencySamples() != before)
             PropertyChanged(kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0);
+        if (r == noErr && inScope == kAudioUnitScope_Global && inID == (AudioUnitParameterID)mr::pLowLatency && inValue < 0.5f) rtHold = -1;   // real time ended, by whichever hand
         return r;
     }
+    OSStatus RestoreState(CFPropertyListRef inData) override { rtHold = -1; return ausdk::AUEffectBase::RestoreState(inData); }
     bool SupportsTail() AUSDK_RTSAFE override { return true; }
     UInt32 SupportedNumChannels(const AUChannelInfo** outInfo) override {
         static const AUChannelInfo info[2] = {{1, 1}, {2, 2}};
@@ -79,7 +84,7 @@ public:
                 case kAudioUnitProperty_CocoaUI: outDataSize = sizeof(AudioUnitCocoaViewInfo); outWritable = false; return noErr;
                 case kAudioUnitProperty_ParameterStringFromValue: outDataSize = sizeof(AudioUnitParameterStringFromValue); outWritable = false; return noErr;
                 case kAudioUnitProperty_ParameterValueFromString: outDataSize = sizeof(AudioUnitParameterValueFromString); outWritable = false; return noErr;
-                case kMRProp_Engine: outDataSize = sizeof(void*); outWritable = false; return noErr;
+                case kMRProp_Engine: case kMRProp_RtHold: outDataSize = sizeof(void*); outWritable = false; return noErr;
                 default: break;
             }
         }
@@ -112,6 +117,7 @@ public:
                     return noErr;
                 }
                 case kMRProp_Engine: *static_cast<void**>(outData) = &engine; return noErr;
+                case kMRProp_RtHold: *static_cast<void**>(outData) = &rtHold; return noErr;
                 default: break;
             }
         }
@@ -196,6 +202,7 @@ public:
 #endif
 
     mr::Engine engine;
+    RtHold rtHold{-1};
     const float* mKey[mr::kMaxCh] = {nullptr, nullptr}; int mKeyCh = 0; UInt32 mKeyPos = 0;
 };
 
@@ -211,6 +218,7 @@ NSColor* rgb(int r, int g, int b, CGFloat a = 1.0) { return [NSColor colorWithSR
 @interface MRView : NSView {
     AudioUnit mAU;
     mr::Engine* mEngine;
+    RtHold* mRtHold;
     NSTimer* mTimer;
     std::vector<Ctl> mCtls;
     int mDrag;        // index into mCtls while dragging, -1 none
@@ -231,10 +239,12 @@ NSColor* rgb(int r, int g, int b, CGFloat a = 1.0) { return [NSColor colorWithSR
 - (instancetype)initWithAU:(AudioUnit)au {
     self = [super initWithFrame:NSMakeRect(0, 0, kW, kH)];
     if (self) {
-        mAU = au; mEngine = nullptr; mDrag = -1; mNode = -1; mSel = -1; mSideOpen = YES; mPreset = 0; mAB = 0;
+        mAU = au; mEngine = nullptr; mRtHold = nullptr; mDrag = -1; mNode = -1; mSel = -1; mSideOpen = YES; mPreset = 0; mAB = 0;
         for (int i = 0; i < mr::kDisp; ++i) mHold[i] = 0.f;
         void* p = nullptr; UInt32 sz = sizeof(p);
         if (AudioUnitGetProperty(mAU, kMRProp_Engine, kAudioUnitScope_Global, 0, &p, &sz) == noErr) mEngine = static_cast<mr::Engine*>(p);
+        p = nullptr; sz = sizeof(p);
+        if (AudioUnitGetProperty(mAU, kMRProp_RtHold, kAudioUnitScope_Global, 0, &p, &sz) == noErr) mRtHold = static_cast<RtHold*>(p);
         [self layoutControls];
         __weak MRView* weakSelf = self;
         mTimer = [NSTimer timerWithTimeInterval:1.0 / 30.0 repeats:YES block:^(NSTimer* t) { MRView* s = weakSelf; if (s) [s setNeedsDisplay:YES]; else [t invalidate]; }];
@@ -255,6 +265,30 @@ NSColor* rgb(int r, int g, int b, CGFloat a = 1.0) { return [NSColor colorWithSR
     AudioUnitParameter p = {mAU, (AudioUnitParameterID)id, kAudioUnitScope_Global, 0};
     AUParameterSet(NULL, NULL, &p, (AudioUnitParameterValue)x, 0);
     [self setNeedsDisplay:YES];
+}
+
+- (NSRect)rtRect { return NSMakeRect(kW - 264, 7, 104, 20); }
+- (BOOL)rtOn { return [self get:mr::pLowLatency] >= 0.5 && [self get:mr::pLinearPhase] < 0.5; }
+- (void)pressRT {
+    if ([self rtOn]) {
+        const int was = mRtHold ? mRtHold->load() : -1;    // nothing put aside (low latency was set by hand): both end off
+        [self set:mr::pLowLatency to:(was >= 0 && (was & 1)) ? 1.0 : 0.0];
+        [self set:mr::pLinearPhase to:(was >= 0 && (was & 2)) ? 1.0 : 0.0];
+        if (mRtHold) *mRtHold = -1;
+    } else {
+        const int was = ([self get:mr::pLowLatency] >= 0.5 ? 1 : 0) | ([self get:mr::pLinearPhase] >= 0.5 ? 2 : 0);
+        [self set:mr::pLinearPhase to:0.0]; [self set:mr::pLowLatency to:1.0];
+        if (mRtHold) *mRtHold = was;
+    }
+}
+- (void)drawRT {
+    const BOOL on = [self rtOn]; NSRect r = [self rtRect]; NSString* t = @"RT";
+    if (on) {
+        Float64 lat = 0; UInt32 sz = sizeof(lat); AudioUnitGetProperty(mAU, kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0, &lat, &sz);
+        t = [NSString stringWithFormat:@"RT  ·  %.0f ms", lat * 1000.0];
+    }
+    [(on ? rgb(0x33, 0xD1, 0x7A) : rgb(255, 255, 255)) setFill]; [[NSBezierPath bezierPathWithRoundedRect:r xRadius:10 yRadius:10] fill];
+    [self text:t at:NSMakePoint(r.origin.x, r.origin.y + 2) size:12 color:rgb(20, 20, 20) centeredIn:r.size.width];
 }
 
 - (NSRect)graphRect {
@@ -331,6 +365,7 @@ NSColor* rgb(int r, int g, int b, CGFloat a = 1.0) { return [NSColor colorWithSR
     }
     { NSRect r = NSMakeRect(kLeft + 306, 7, 46, 20); [rgb(52, 62, 86) setFill]; [[NSBezierPath bezierPathWithRoundedRect:r xRadius:10 yRadius:10] fill];
       [self text:(mAB == 0 ? @"a > b" : @"b > a") at:NSMakePoint(r.origin.x, r.origin.y + 3) size:11 color:ink centeredIn:r.size.width]; }
+    [self drawRT]; const BOOL rt = [self rtOn];
     if (mSideOpen) {
         [rgb(29, 36, 52) setFill]; NSRectFill(NSMakeRect(kLeft + 18, kTop, kSide, kH - kTop - kFoot));
     }
@@ -410,8 +445,9 @@ NSColor* rgb(int r, int g, int b, CGFloat a = 1.0) { return [NSColor colorWithSR
             }
             case cToggle: {
                 BOOL on = x >= 0.5; if (c.param >= mr::pBand0 && (c.param - mr::pBand0) % mr::kBandFields == mr::bUsed) on = NO;
-                [(on ? accent : rgb(52, 62, 86)) setFill]; [[NSBezierPath bezierPathWithRoundedRect:c.r xRadius:10 yRadius:10] fill];
-                [self text:label at:NSMakePoint(c.r.origin.x, c.r.origin.y + 3) size:11 color:(on ? rgb(20, 20, 20) : ink) centeredIn:c.r.size.width];
+                const BOOL grey = rt && c.param == mr::pLinearPhase;      // RT holds it off
+                [(on ? accent : grey ? rgb(40, 47, 66) : rgb(52, 62, 86)) setFill]; [[NSBezierPath bezierPathWithRoundedRect:c.r xRadius:10 yRadius:10] fill];
+                [self text:label at:NSMakePoint(c.r.origin.x, c.r.origin.y + 3) size:11 color:(on ? rgb(20, 20, 20) : grey ? rgb(100, 110, 132) : ink) centeredIn:c.r.size.width];
                 break;
             }
             case cChoice: {
@@ -458,9 +494,12 @@ NSColor* rgb(int r, int g, int b, CGFloat a = 1.0) { return [NSColor colorWithSR
     if (NSPointInRect(p, NSMakeRect(kLeft + 69, 4, 173, 26))) { [self popPresets:e]; return; }
     for (int i = 0; i < 2; ++i) if (NSPointInRect(p, NSMakeRect(kLeft + 250 + 26 * i, 5, 24, 24))) { [self switchSlot:i]; return; }
     if (NSPointInRect(p, NSMakeRect(kLeft + 306, 5, 46, 24))) { mSlot[1 - mAB] = [self snapshot]; [self setNeedsDisplay:YES]; return; }
+    if (NSPointInRect(p, [self rtRect])) { [self pressRT]; return; }
     int i = [self ctlAt:p];
     if (i >= 0) {
         Ctl c = mCtls[i]; double x = [self get:c.param];
+        if ([self rtOn] && c.param == mr::pLinearPhase) return;
+        if ([self rtOn] && c.param == mr::pLowLatency) { [self pressRT]; return; }   // ending low latency ends RT: linear phase comes back too
         if (c.type == cToggle) {
             if (c.param >= mr::pBand0 && (c.param - mr::pBand0) % mr::kBandFields == mr::bUsed) { [self set:c.param to:0]; [self set:c.param + 1 to:0]; mSel = -1; [self layoutControls]; return; }
             [self set:c.param to:(x >= 0.5 ? 0.0 : 1.0)]; return;
