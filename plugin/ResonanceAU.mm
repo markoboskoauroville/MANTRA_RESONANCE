@@ -3,6 +3,12 @@
 #include <AudioToolbox/AudioUnitUtilities.h>
 #include <AudioUnitSDK/AUEffectBase.h>
 #include "Params.hpp"
+#include "Diag.hpp"
+#ifdef MR_DIAG
+#define MR_D(...) __VA_ARGS__
+#else
+#define MR_D(...)
+#endif
 
 static const AudioUnitPropertyID kMRProp_Engine = 64000;   // in-process pointer to the engine, for the editor's curves
 #define MR_STR2(x) #x
@@ -28,6 +34,7 @@ public:
 
     OSStatus Initialize() override {
         OSStatus r = ausdk::AUEffectBase::Initialize();
+        MR_D(diag.say("Initialize result=%d rate=%.0f inputs=%u in0=%u in1=%u active1=%d", (int)r, GetSampleRate(), (unsigned)Inputs().GetNumberOfElements(), (unsigned)Input(0).GetStreamFormat().mChannelsPerFrame, (unsigned)Input(1).GetStreamFormat().mChannelsPerFrame, Input(1).IsActive());)
         if (r == noErr) engine.prepare(GetSampleRate(), (int)GetNumberOfChannels());
         return r;
     }
@@ -115,15 +122,20 @@ public:
 
     OSStatus Render(AudioUnitRenderActionFlags& ioActionFlags, const AudioTimeStamp& inTimeStamp, UInt32 nFrames) AUSDK_RTSAFE override {
         mKeyCh = 0; mKeyPos = 0;
+        MR_D(int why = mr::wSwitchOff; ++diag.blocks; diag.frames = (int)nFrames; diag.sw = Globals()->GetParameter(mr::pSidechain); diag.elements = (int)Inputs().GetNumberOfElements();)
         const bool wanted = Globals()->GetParameter(mr::pSidechain) >= 0.5f;
         auto key = GetInputOrError(1);
+        MR_D(diag.inputType = !key ? -1 : (*key).IsCallback() ? 2 : (*key).HasConnection() ? 1 : 0; if (wanted) why = !key ? mr::wNoElement : mr::wInactive;)
         if (wanted && key && (*key).IsActive()) {
             AudioUnitRenderActionFlags f = 0;
-            if ((*key).PullInput(f, inTimeStamp, 1, nFrames) == noErr) {
+            const OSStatus pulled = (*key).PullInput(f, inTimeStamp, 1, nFrames);
+            MR_D(diag.lastErr = (int)pulled; why = pulled == noErr ? mr::wNoList : mr::wPullError; if (f & kAudioUnitRenderAction_OutputIsSilence) ++diag.silentFlag;)
+            if (pulled == noErr) {
                 auto list = (*key).GetBufferListOrError();
                 if (list) {
                     AudioBufferList& b = *list;
                     const UInt32 nb = std::min<UInt32>(b.mNumberBuffers, (UInt32)mr::kMaxCh);
+                    MR_D(diag.buffers = (int)b.mNumberBuffers; if (nb) { diag.bytes = (int)b.mBuffers[0].mDataByteSize; why = b.mBuffers[0].mData == nullptr ? mr::wNullData : b.mBuffers[0].mDataByteSize < nFrames * sizeof(float) ? mr::wShort : mr::wOk; })
                     for (UInt32 c = 0; c < nb; ++c) {
                         if (b.mBuffers[c].mData == nullptr || b.mBuffers[c].mDataByteSize < nFrames * sizeof(float)) { mKeyCh = 0; break; }
                         if (f & kAudioUnitRenderAction_OutputIsSilence) std::memset(b.mBuffers[c].mData, 0, nFrames * sizeof(float));
@@ -132,6 +144,7 @@ public:
                 }
             }
         }
+        MR_D(++diag.why[why]; diag.keyCh = mKeyCh; for (int c = 0; c < mKeyCh; ++c) for (UInt32 i = 0; i < nFrames; ++i) mr::Diag::up(diag.peak, std::fabs(mKey[c][i]));)
         return ausdk::AUEffectBase::Render(ioActionFlags, inTimeStamp, nFrames);
     }
 
@@ -142,6 +155,7 @@ public:
         mr::makeSettings(s, [this](int id) { return Globals()->GetParameter((AudioUnitParameterID)id); });
         const float* in[mr::kMaxCh]; float* out[mr::kMaxCh];
         for (UInt32 c = 0; c < nch; ++c) { in[c] = static_cast<const float*>(inBuffer.mBuffers[c].mData); out[c] = static_cast<float*>(outBuffer.mBuffers[c].mData); }
+        MR_D(++diag.processed; for (UInt32 i = 0; i < n; ++i) mr::Diag::up(diag.mainPeak, std::fabs(in[0][i]));)
         const float* key[mr::kMaxCh] = {nullptr, nullptr};
         for (int c = 0; c < mKeyCh; ++c) key[c] = mKey[c] + mKeyPos;
         engine.process(in, out, (int)n, s, mKeyCh > 0 ? key : nullptr, mKeyCh);
@@ -157,6 +171,29 @@ public:
         if (mr::kindOf(id) == mr::kFreq && (t.find("k") != std::string::npos)) v *= 1000.0;
         return std::fmin(std::fmax(mr::normOf(id, v), 0.0), 1.0);
     }
+
+#ifdef MR_DIAG
+    OSStatus SetInputCallback(UInt32 id, AudioUnitElement e, AURenderCallback proc, void* ref) override {
+        const OSStatus r = ausdk::AUEffectBase::SetInputCallback(id, e, proc, ref); diag.say("SetInputCallback element=%u proc=%d result=%d initialized=%d", (unsigned)e, proc != nullptr, (int)r, IsInitialized()); return r;
+    }
+    OSStatus SetConnection(const AudioUnitConnection& c) override {
+        const OSStatus r = ausdk::AUEffectBase::SetConnection(c); diag.say("SetConnection element=%u source=%d result=%d", (unsigned)c.destInputNumber, c.sourceAudioUnit != nullptr, (int)r); return r;
+    }
+    OSStatus ChangeStreamFormat(AudioUnitScope s, AudioUnitElement e, const AudioStreamBasicDescription& a, const AudioStreamBasicDescription& b) override {
+        const OSStatus r = ausdk::AUEffectBase::ChangeStreamFormat(s, e, a, b); diag.say("ChangeStreamFormat scope=%u element=%u %.0f/%u -> %.0f/%u result=%d", (unsigned)s, (unsigned)e, a.mSampleRate, (unsigned)a.mChannelsPerFrame, b.mSampleRate, (unsigned)b.mChannelsPerFrame, (int)r); return r;
+    }
+    bool ValidFormat(AudioUnitScope s, AudioUnitElement e, const AudioStreamBasicDescription& f) override {
+        const bool r = ausdk::AUEffectBase::ValidFormat(s, e, f); diag.say("ValidFormat scope=%u element=%u %.0f/%u -> %d initialized=%d", (unsigned)s, (unsigned)e, f.mSampleRate, (unsigned)f.mChannelsPerFrame, r, IsInitialized()); return r;
+    }
+    bool BusCountWritable(AudioUnitScope s) override { diag.say("BusCountWritable asked scope=%u -> 0", (unsigned)s); return false; }
+    OSStatus SetProperty(AudioUnitPropertyID id, AudioUnitScope s, AudioUnitElement e, const void* d, UInt32 n) override {
+        const OSStatus r = ausdk::AUEffectBase::SetProperty(id, s, e, d, n); diag.say("SetProperty id=%u scope=%u element=%u size=%u first=%u result=%d", (unsigned)id, (unsigned)s, (unsigned)e, (unsigned)n, (d && n >= 4) ? *static_cast<const UInt32*>(d) : 0u, (int)r); return r;
+    }
+    OSStatus ProcessMultipleBufferLists(AudioUnitRenderActionFlags& a, UInt32 n, UInt32 ni, const AudioBufferList** in, UInt32 no, AudioBufferList** out) AUSDK_RTSAFE override {
+        ++diag.multiple; diag.buffers = (int)ni; return ausdk::AUEffectBase::ProcessMultipleBufferLists(a, n, ni, in, no, out);
+    }
+    mr::Diag diag{this};
+#endif
 
     mr::Engine engine;
     const float* mKey[mr::kMaxCh] = {nullptr, nullptr}; int mKeyCh = 0; UInt32 mKeyPos = 0;

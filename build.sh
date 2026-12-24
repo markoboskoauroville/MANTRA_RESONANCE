@@ -9,7 +9,7 @@ rm -rf build
 mkdir -p "$B/Contents/MacOS" build/obj
 SDK=build/AudioUnitSDK
 git clone -q --depth 1 --branch AudioUnitSDK-1.4.0 https://github.com/apple/AudioUnitSDK.git "$SDK"
-FLAGS="-std=c++2b -O2 -arch arm64 -mmacosx-version-min=13.0 -I$SDK/include -Iplugin -DMR_VERSION=$V -Wno-unknown-warning-option -Wno-function-effects -Wno-deprecated-declarations"
+FLAGS="-std=c++2b -O2 -arch arm64 -mmacosx-version-min=13.0 -I$SDK/include -Iplugin -DMR_VERSION=$V $(if [ -s DIAG ]; then echo -DMR_DIAG=1; fi) -Wno-unknown-warning-option -Wno-function-effects -Wno-deprecated-declarations"
 # 1. the core alone, tested before anything else
 # (for the runner's own processor: an Intel runner cannot run an arm64 test; the plugin itself is always arm64)
 clang++ $(echo "$FLAGS" | sed "s/-arch arm64/-arch $(uname -m)/") -o build/core_test tests/core_test.cpp

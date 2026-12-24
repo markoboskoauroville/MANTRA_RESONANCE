@@ -27,6 +27,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          V=$(cat "$VERSION_FILE")
+          V=$(cat "$VERSION_FILE"); if [ -s DIAG ]; then V="$V-$(cat DIAG)"; fi   # DIAG: a diagnostic build has its own tag
           if gh release view "v$V" >/dev/null 2>&1; then echo "release v$V exists: never overwritten"; exit 1
           else gh release create "v$V" build/component.zip --target "$GITHUB_SHA" --prerelease --title "$APP v$V" --notes "v$V"; fi
