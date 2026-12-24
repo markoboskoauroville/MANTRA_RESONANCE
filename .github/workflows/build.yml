@@ -23,10 +23,10 @@ jobs:
         run: SIGN=- NO_INSTALL=1 ./build.sh
       - name: Pack
         run: cd build && ditto -c -k --keepParent "$APP.component" component.zip
-      - name: Release (Latest)
+      - name: Release (pre-release; made Latest by hand after the installed plugin has passed)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           V=$(cat "$VERSION_FILE")
           if gh release view "v$V" >/dev/null 2>&1; then echo "release v$V exists: never overwritten"; exit 1
-          else gh release create "v$V" build/component.zip --target "$GITHUB_SHA" --latest --title "$APP v$V" --notes "v$V"; fi
+          else gh release create "v$V" build/component.zip --target "$GITHUB_SHA" --prerelease --title "$APP v$V" --notes "v$V"; fi

@@ -115,8 +115,9 @@ public:
 
     OSStatus Render(AudioUnitRenderActionFlags& ioActionFlags, const AudioTimeStamp& inTimeStamp, UInt32 nFrames) AUSDK_RTSAFE override {
         mKeyCh = 0; mKeyPos = 0;
+        const bool wanted = Globals()->GetParameter(mr::pSidechain) >= 0.5f;
         auto key = GetInputOrError(1);
-        if (key && (*key).IsActive()) {
+        if (wanted && key && (*key).IsActive()) {
             AudioUnitRenderActionFlags f = 0;
             if ((*key).PullInput(f, inTimeStamp, 1, nFrames) == noErr) {
                 auto list = (*key).GetBufferListOrError();
